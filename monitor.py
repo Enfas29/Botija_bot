@@ -20,6 +20,7 @@ from dotenv import load_dotenv
 
 from paper_wallet import PaperWallet
 from official_sources import monitor_companies
+from reference_links import research_rows, telegram_links
 
 load_dotenv()
 LOG = logging.getLogger("botija")
@@ -411,6 +412,9 @@ def run_cycle(cache, paper=None):
         LOG.info("Fontes oficiais: %s", official)
     except (RuntimeError, ValueError, OSError) as exc:
         LOG.warning("Análise oficial indisponível nesta ronda: %s", exc)
+    catalog = research_rows(matching, cache)
+    if catalog:
+        write_csv("fontes_empresas.csv", list(catalog[0].keys()), catalog)
     today = scan_time.date()
     involved = sorted({m["ticker"] for m in matching
                        if relevant_dates(calendar.get(m["ticker"], []), today) != (None, None)})
@@ -439,7 +443,8 @@ def run_cycle(cache, paper=None):
             notify_once(cache, key,
                 f"📅 BOTIJA | Resultados próximos\n{m['company']} ({m['ticker']})\n"
                 f"Contrato: {m['coin']}\nData prevista: {next_report['date']}\n"
-                "Confirmar dia/hora na empresa. Não indica direção de preço.")
+                "Confirmar dia/hora na empresa. Não indica direção de preço.\n"
+                + telegram_links(m["ticker"], m["listing"], cache))
         if label not in ("OBSERVAR_LONG", "OBSERVAR_SHORT"):
             continue
         try:
@@ -471,7 +476,8 @@ def run_cycle(cache, paper=None):
             f"Margem {risk['margin']:.2f} USDC, nocional {risk['notional']:.2f} USDC\n"
             f"Perda no SL {risk['loss']:.2f} USDC; ganho bruto no TP {risk['gain']:.2f} USDC\n"
             "SEM ORDEM REAL. Preço pode mudar; não inclui funding, taxas ou derrapagem. "
-            "Um ticker coincidente NÃO garante equivalência do contrato à ação."
+            "Um ticker coincidente NÃO garante equivalência do contrato à ação.\n"
+            + telegram_links(m["ticker"], m["listing"], cache)
         )
         LOG.info("Hipótese de estudo: %s, pontuação %s, %s", m["coin"], score, direction)
         if paper is None:
@@ -482,6 +488,13 @@ def run_cycle(cache, paper=None):
             )
             if opened_id:
                 LOG.info("Abertura virtual #%s em %s, %s", opened_id, m["coin"], direction)
+                paper.queue(
+                    f"refs:{opened_id}",
+                    f"🔗 BOTIJA | FONTES PARA CONFERIR #{opened_id}\n"
+                    + telegram_links(m["ticker"], m["listing"], cache)
+                    + "\nAs páginas externas são referências do título da empresa; "
+                    "o preço da posição virtual vem exclusivamente do livro HIP-3."
+                )
             else:
                 LOG.info("Sem posição virtual em %s: %s", m["coin"], reason)
     fields = [
