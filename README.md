@@ -106,3 +106,17 @@ OFFICIAL_PER_CYCLE=5
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
+
+## V0.3 — revisão de fontes indicada por Lucas
+
+O Botija cria **`fontes_empresas.csv`** no volume `/data`, com as referências de pesquisa associadas a cada mercado HIP-3 com símbolo reconhecido nos EUA. Nas mensagens de resultados e nas entradas virtuais, envia também uma lista de páginas para conferir:
+
+- **Site da empresa** (quando disponibilizado no perfil da Finnhub): relatórios originais e comunicados. A leitura automática continua limitada a RSS/Atom detetados no próprio domínio.
+- **SEC / EDGAR**: documentos 10-Q, 10-K, 8-K etc. e o **CIK** oficial, quando o mapeamento automático SEC está autorizado e disponível. Sem CIK confirmado, apresenta uma ligação genérica de pesquisa; não inventa números.
+- **Yahoo Finance**: página de *Analysis* com estimativas e opiniões de analistas. É uma **ligação para revisão humana**, não extração automática de valores do Yahoo; os cálculos automáticos de estimativas/recomendações continuam a usar a API da Finnhub quando disponível.
+- **Investing.com**: ligação de pesquisa pelo ticker para rever resultados publicados e expectativas. O Botija não faz extração automática de valores deste site.
+- **TradingView**: gráfico da **ação subjacente**, para análise e validação visual. Se a bolsa não for confirmadamente Nasdaq, o ticker deverá ser verificado manualmente. A carteira de demonstração do TradingView **não está sincronizada** com os 1000 USDC fictícios do Botija.
+
+**Atenção:** o contrato HIP-3 na Hyperliquid e a ação em bolsa não são a mesma coisa. O preço de entrada/saída da carteira fictícia é exclusivamente o bid/ask da Hyperliquid; o preço no TradingView/Yahoo/Investing não é substituto. Os links não alteram a decisão automática e não provam que um contrato representa exatamente a ação.
+
+Para a SEC funcionar automaticamente, é necessário configurar `SEC_USER_AGENT` no Railway com o nome do projeto e um email de contacto válido do responsável. Esta informação não está configurada por defeito, e por isso a leitura SEC pode permanecer desativada.
