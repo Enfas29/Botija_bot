@@ -60,3 +60,49 @@ Variáveis operacionais:
 - https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint
 - https://www.nasdaqtrader.com/Trader.aspx?id=symboldirdefs
 - https://finnhub.io/docs/api
+
+
+## V0.2 — carteira virtual (dinheiro fictício)
+
+- Saldo inicial de **1.000 USDC virtuais**, criado apenas na primeira execução. Não reseta após reinícios; fica guardado em `DATA_DIR/paper_wallet.sqlite3`.
+- Só abre operações simuladas em estudos com dados de resultados recentes e hipóteses LONG/SHORT que passem os filtros. Não negocia com fundos verdadeiros.
+- Entrada teórica ao ask (LONG) ou bid (SHORT), com derrapagem e taxa aproximadas. Saída ao lado oposto do livro, quando atinge o stop, take ou prazo máximo (72 horas).
+- Reserva 30% do saldo inicial, risco até 0,5% da equity por operação, margem até 10% e máximo 4 posições simultâneas por defeito.
+- Conserva histórico de ordens fictícias, lucro realizado, posições abertas e uma outbox de Telegram persistente. O relatório diário informa o saldo, margem e P&L aproximados.
+- A simulação **não modela funding efetivo, liquidação real, falhas de execução ou a profundidade de liquidez completa**; os números não são lucros reais.
+- A carteira é independente da Hyperliquid e de qualquer endereço de carteira.
+
+## V0.2 — publicações oficiais de empresas
+
+O Botija consulta fontes oficiais e apresenta links e datas, sem fazer previsões automáticas só com títulos:
+
+- **SEC EDGAR**: 10-K, 10-Q, 8-K, 6-K, 20-F e 40-F. A API oficial é pública, mas exige um User-Agent identificável com um **email de contacto verdadeiro**. Define `SEC_USER_AGENT=Botija Pesquisa contacto@teudominio.pt` (com o teu próprio email).
+- **Sites oficiais**: a Finnhub devolve o site empresarial; o robô procura RSS/Atom no **domínio da empresa** e acompanha títulos e datas. Se não existir feed acessível, regista essa limitação e não inventa notícias. Sites que redirecionam para terceiros não são automaticamente classificados como oficiais.
+- Varre todos os símbolos reconhecidos de forma **rotativa**: até 5 empresas por ronda por defeito, controlando pedidos às APIs. Assim, não promete verificar todas exatamente no mesmo instante.
+- Resultados financeiros 10-Q são normalmente trimestrais. 8-K e comunicados dependem dos acontecimentos, não de uma publicação quinzenal obrigatória.
+- As mensagens identificam a data e uma ligação à fonte; nenhuma publicação abre posições por si só.
+
+## Configuração adicional V0.2
+
+```dotenv
+PAPER_ENABLED=1
+PAPER_BALANCE_USDC=1000
+PAPER_FEE_PCT=0.05
+PAPER_SLIPPAGE_PCT=0.05
+PAPER_MAX_OPEN=4
+PAPER_RESERVE_PCT=30
+PAPER_MAX_HOLD_HOURS=72
+PAPER_MAX_EXIT_SPREAD_PCT=5
+OFFICIAL_MONITOR_ENABLED=1
+OFFICIAL_PER_CYCLE=5
+# SEC_USER_AGENT=Botija Pesquisa TUA_EMAIL_REAL
+```
+
+**Não coloques segredos nem frases de recuperação no GitHub.** O SEC_USER_AGENT tem de ter um contacto real, por isso o acompanhamento SEC só é ativado após configuração dessa variável.
+
+### Testar localmente
+
+```sh
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
