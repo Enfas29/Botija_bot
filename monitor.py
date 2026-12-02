@@ -18,6 +18,9 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
+from paper_wallet import PaperWallet
+from official_sources import monitor_companies
+
 load_dotenv()
 LOG = logging.getLogger("botija")
 UTC = timezone.utc
@@ -373,8 +376,20 @@ def notify_once(cache, key, text):
     return False
 
 
-def run_cycle(cache):
+def run_cycle(cache, paper=None):
     scan_time = now()
+    max_spread_exit = setting("PAPER_MAX_EXIT_SPREAD_PCT", 5, .2, 50)
+    if paper is not None:
+        def paper_quote(coin):
+            try:
+                return l2book(coin, max_spread_exit)
+            except RuntimeError as exc:
+                LOG.warning("Cotação para fecho virtual %s indisponível: %s", coin, exc)
+                return None
+
+        closed = paper.update_open_positions(paper_quote)
+        if closed:
+            LOG.info("Fechos virtuais nesta ronda: %d", len(closed))
     markets, failed = discover_markets()
     if not markets:
         raise RuntimeError("Nenhum mercado HIP-3 disponível")
@@ -387,6 +402,15 @@ def run_cycle(cache):
     matching = [m for m in markets if m["company"]]
     finnhub_key = os.getenv("FINNHUB_API_KEY", "").strip()
     calendar = earnings(cache, finnhub_key)
+    try:
+        official = monitor_companies(
+            matching, cache, finnhub_key,
+            lambda key, message: paper.queue(key, message)
+            if paper is not None else notify_once(cache, key, message)
+        )
+        LOG.info("Fontes oficiais: %s", official)
+    except (RuntimeError, ValueError, OSError) as exc:
+        LOG.warning("Análise oficial indisponível nesta ronda: %s", exc)
     today = scan_time.date()
     involved = sorted({m["ticker"] for m in matching
                        if relevant_dates(calendar.get(m["ticker"], []), today) != (None, None)})
@@ -450,7 +474,16 @@ def run_cycle(cache):
             "Um ticker coincidente NÃO garante equivalência do contrato à ação."
         )
         LOG.info("Hipótese de estudo: %s, pontuação %s, %s", m["coin"], score, direction)
-        notify_once(cache, f"sinal:{m['coin']}:{recent['date']}:{label}", alert)
+        if paper is None:
+            notify_once(cache, f"sinal:{m['coin']}:{recent['date']}:{label}", alert)
+        else:
+            opened_id, reason = paper.try_open(
+                m["coin"], m["ticker"], m["company"], recent["date"], direction, book
+            )
+            if opened_id:
+                LOG.info("Abertura virtual #%s em %s, %s", opened_id, m["coin"], direction)
+            else:
+                LOG.info("Sem posição virtual em %s: %s", m["coin"], reason)
     fields = [
         "observado_utc", "mercado", "empresa", "bolsa",
         "mark_somente_referencia", "volume_24h", "ultimo_relatorio",
@@ -461,14 +494,30 @@ def run_cycle(cache):
     LOG.info("Ronda: %d mercados HIP-3, %d possíveis ações EUA, %d DEX sem resposta",
              len(markets), len(matching), len(failed))
     if os.getenv("SEND_DAILY_SUMMARY", "1") == "1":
-        notify_once(cache, "resumo:" + today.isoformat(),
+        summary = (
             f"📊 BOTIJA | {today.isoformat()}\n"
             f"Mercados HIP-3 identificados: {len(markets)}\n"
             f"Tickers de empresas EUA: {len(matching)}\n"
             f"Não identificados: {len(markets)-len(matching)}\n"
             f"DEX indisponíveis: {len(failed)}\n"
             f"Calendário de resultados: {sum(len(v) for v in calendar.values())} eventos\n"
-            "Apenas estudo e simulação, sem transações.")
+        )
+        if paper is not None:
+            snap = paper.snapshot()
+            summary += (
+                f"💰 Carteira VIRTUAL\n"
+                f"Saldo disponível: {snap['cash']:.2f} USDC\n"
+                f"Margem reservada: {snap['reserved_margin']:.2f} USDC\n"
+                f"Posições abertas: {snap['open']}\n"
+                f"Resultado realizado acumulado: {snap['realized']:+.2f} USDC\n"
+                f"Equity estimada: {snap['equity_estimate']:.2f} USDC\n"
+                f"Posições sem cotação recente: {snap['stale_positions']}\n"
+            )
+        summary += "Simulação, sem negociação real; funding excluído."
+        if paper is not None:
+            paper.queue("resumo:" + today.isoformat(), summary)
+        else:
+            notify_once(cache, "resumo:" + today.isoformat(), summary)
     cache["sent"] = {key: when for key, when in cache.get("sent", {}).items()
                      if (t := timestamp(when)) and now() - t < timedelta(days=45)}
     save_cache(cache)
@@ -479,16 +528,32 @@ def main():
                         format="%(asctime)s %(levelname)s %(message)s")
     loop = os.getenv("MODE", "once").lower() == "loop"
     delay = int(setting("SCAN_INTERVAL_MIN", 15, 5, 1440)) * 60
-    while True:
-        cache = read_cache()
-        try:
-            run_cycle(cache)
-        except (RuntimeError, OSError, ValueError) as exc:
-            LOG.exception("Ronda sem sucesso; nenhuma ordem real: %s", exc)
-            save_cache(cache)
-        if not loop:
-            return
-        time.sleep(delay)
+    paper = None
+    if os.getenv("PAPER_ENABLED", "1") == "1":
+        initial = setting("PAPER_BALANCE_USDC", 1000, 10, 1_000_000)
+        paper = PaperWallet(ROOT / "paper_wallet.sqlite3", initial_cash=initial)
+        LOG.info("Carteira virtual carregada; saldo persistido sem reposição automática")
+    try:
+        while True:
+            cache = read_cache()
+            try:
+                run_cycle(cache, paper)
+            except (RuntimeError, OSError, ValueError) as exc:
+                LOG.exception("Ronda sem sucesso; nenhuma ordem real: %s", exc)
+                save_cache(cache)
+            finally:
+                if paper is not None:
+                    # A mensagem permanece no SQLite enquanto não for enviada.
+                    for message in paper.messages(20):
+                        if not notify(message["content"]):
+                            break
+                        paper.mark_sent(message["id"])
+            if not loop:
+                return
+            time.sleep(delay)
+    finally:
+        if paper is not None:
+            paper.close()
 
 
 if __name__ == "__main__":
