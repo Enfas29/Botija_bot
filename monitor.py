@@ -1,0 +1,495 @@
+"""Botija: monitor de empresas em mercados HIP-3 da Hyperliquid.
+
+Apenas pesquisa, CSV e Telegram. Nunca envia ordens, não contém carteira
+nem acessa fundos. Sinais são hipóteses de estudo, não previsões garantidas.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import os
+import re
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+
+load_dotenv()
+LOG = logging.getLogger("botija")
+UTC = timezone.utc
+ROOT = Path(os.getenv("DATA_DIR", "data"))
+ROOT.mkdir(parents=True, exist_ok=True)
+CACHE = ROOT / "cache.json"
+API_HL = "https://api.hyperliquid.xyz/info"
+API_FINNHUB = "https://finnhub.io/api/v1"
+SYM = re.compile(r"^[A-Z][A-Z0-9.\-]{0,11}$")
+NASDAQ = {
+    "NASDAQ": "https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt",
+    "OUTRAS": "https://www.nasdaqtrader.com/dynamic/symdir/otherlisted.txt",
+}
+EXCLUDED = ("WARRANT", " ETF", "RIGHTS", "PREFERRED", "DEPOSITARY SHARES", " ETN", " NOTES DUE ")
+session = requests.Session()
+session.headers.update({"User-Agent": "Botija-HIP3-Research/0.1"})
+
+
+def now():
+    return datetime.now(UTC)
+
+
+def number(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def setting(name, default, minimum, maximum):
+    return min(max(number(os.getenv(name), default), minimum), maximum)
+
+
+def timestamp(value):
+    try:
+        dt = datetime.fromisoformat(value)
+        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def read_cache():
+    try:
+        data = json.loads(CACHE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(cache):
+    tmp = CACHE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(CACHE)
+
+
+def write_csv(filename, fields, records):
+    dest = ROOT / filename
+    tmp = dest.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(records)
+    tmp.replace(dest)
+
+
+def json_request(method, url, label, **kwargs):
+    """Erros omitidos deliberadamente: URLs de Telegram contêm segredos."""
+    for attempt in range(3):
+        try:
+            r = session.request(method, url, timeout=16, **kwargs)
+            if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(2 ** attempt + 1)
+                continue
+            if not r.ok:
+                raise RuntimeError(f"{label}: HTTP {r.status_code}")
+            return r.json()
+        except (requests.RequestException, ValueError):
+            if attempt == 2:
+                raise RuntimeError(f"{label}: falha de ligação ou formato") from None
+            time.sleep(attempt + 1)
+    raise RuntimeError(f"{label}: API indisponível")
+
+
+def hl(body):
+    return json_request("POST", API_HL, "Hyperliquid", json=body)
+
+
+def discover_markets():
+    """Inventaria todos os mercados HIP-3 acessíveis à API, mesmo não-acções."""
+    dexs = hl({"type": "perpDexs"})
+    if not isinstance(dexs, list):
+        raise RuntimeError("Hyperliquid: lista de DEX inesperada")
+    results, failed = [], []
+    for dex in dexs:
+        if not isinstance(dex, dict) or not dex.get("name"):
+            continue
+        name = dex["name"]
+        try:
+            raw = hl({"type": "metaAndAssetCtxs", "dex": name})
+            if not isinstance(raw, list) or len(raw) != 2:
+                raise RuntimeError("resposta inválida")
+            meta, contexts = raw
+            assets = meta.get("universe", [])
+            if not isinstance(assets, list) or len(assets) != len(contexts):
+                raise RuntimeError("ativos e preços não correspondem")
+            for asset, ctx in zip(assets, contexts):
+                if not isinstance(asset, dict) or not isinstance(ctx, dict) or asset.get("isDelisted"):
+                    continue
+                coin = str(asset.get("name", ""))
+                ticker = coin.split(":")[-1].upper()
+                if not SYM.fullmatch(ticker):
+                    continue
+                results.append({
+                    "dex": name, "coin": coin, "ticker": ticker,
+                    "mark": number(ctx.get("markPx")),
+                    "volume24": number(ctx.get("dayNtlVlm")),
+                    "funding": number(ctx.get("funding")),
+                    "max_leverage": int(number(asset.get("maxLeverage"), 1)),
+                    "usdc": meta.get("collateralToken") == 0,
+                    "listing": "", "company": "",
+                })
+        except (RuntimeError, ValueError, TypeError) as exc:
+            failed.append(name)
+            LOG.warning("DEX %s indisponível: %s", name, exc)
+        time.sleep(0.12)
+    return results, failed
+
+
+def parse_symbols(text, source):
+    out = {}
+    for row in csv.DictReader(io.StringIO(text), delimiter="|"):
+        ticker = (row.get("Symbol") if source == "NASDAQ" else row.get("ACT Symbol")) or ""
+        ticker = ticker.strip().upper()
+        company = (row.get("Security Name") or "").strip()
+        if not SYM.fullmatch(ticker) or not company:
+            continue
+        if row.get("ETF") != "N" or row.get("Test Issue") != "N":
+            continue
+        if any(term in company.upper() for term in EXCLUDED):
+            continue
+        out[ticker] = {
+            "listing": "NASDAQ" if source == "NASDAQ" else "OUTRA_USA",
+            "company": company,
+        }
+    return out
+
+
+def symbols(cache):
+    saved = cache.get("symbols", {})
+    last = timestamp(saved.get("at"))
+    if last and now() - last < timedelta(hours=24):
+        return saved.get("values", {})
+    data = {}
+    for source, url in NASDAQ.items():
+        try:
+            response = session.get(url, timeout=18)
+            if not response.ok:
+                raise RuntimeError(f"HTTP {response.status_code}")
+            data.update(parse_symbols(response.text, source))
+        except (requests.RequestException, RuntimeError) as exc:
+            LOG.warning("Diretório oficial %s indisponível: %s", source, type(exc).__name__)
+    if data:
+        cache["symbols"] = {"at": now().isoformat(), "values": data}
+        return data
+    if last and now() - last < timedelta(days=7):
+        LOG.warning("A utilizar diretório antigo em cache")
+        return saved.get("values", {})
+    return {}
+
+
+def earnings(cache, api_key):
+    """O calendário é dependente do plano Finnhub; sem acesso não inventa eventos."""
+    saved = cache.get("earnings", {})
+    last = timestamp(saved.get("at"))
+    if last and now() - last < timedelta(hours=6):
+        return saved.get("events", {})
+    if not api_key:
+        LOG.warning("Sem chave Finnhub: só inventário HIP-3")
+        return {}
+    today = now().date()
+    params = {
+        "from": (today - timedelta(days=15)).isoformat(),
+        "to": (today + timedelta(days=45)).isoformat(),
+        "international": "false", "token": api_key,
+    }
+    try:
+        raw = json_request("GET", API_FINNHUB + "/calendar/earnings",
+                           "Finnhub/calendário", params=params)
+        items = raw.get("earningsCalendar", []) if isinstance(raw, dict) else None
+        if not isinstance(items, list):
+            raise RuntimeError("Finnhub/calendário: formato inesperado")
+        grouped = {}
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            ticker = str(row.get("symbol") or "").upper()
+            day = str(row.get("date") or "")[:10]
+            if not SYM.fullmatch(ticker) or not day:
+                continue
+            grouped.setdefault(ticker, []).append({
+                "date": day, "hour": row.get("hour") or "não confirmada",
+                "eps_actual": row.get("epsActual"), "eps_est": row.get("epsEstimate"),
+                "rev_actual": row.get("revenueActual"), "rev_est": row.get("revenueEstimate"),
+            })
+        cache["earnings"] = {"at": now().isoformat(), "events": grouped}
+        return grouped
+    except RuntimeError as exc:
+        LOG.warning("%s; sem resultados não existem sinais", exc)
+        if last and now() - last < timedelta(hours=36):
+            return saved.get("events", {})
+        return {}
+
+
+def relevant_dates(items, today):
+    recent = future = None
+    for row in items:
+        try:
+            d = date.fromisoformat(row["date"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if 0 <= (today - d).days <= 7 and (row.get("eps_actual") is not None or row.get("rev_actual") is not None):
+            if recent is None or d > date.fromisoformat(recent["date"]):
+                recent = row
+        if 0 <= (d - today).days <= 5 and row.get("eps_actual") is None and row.get("rev_actual") is None:
+            if future is None or d < date.fromisoformat(future["date"]):
+                future = row
+    return recent, future
+
+
+def analysts(cache, api_key, ticker):
+    saved = cache.setdefault("analysts", {}).get(ticker, {})
+    last = timestamp(saved.get("at"))
+    if last and now() - last < timedelta(hours=24 if saved.get("value") else 2):
+        return saved.get("value")
+    if not api_key:
+        return None
+    try:
+        payload = json_request("GET", API_FINNHUB + "/stock/recommendation",
+                               "Finnhub/analistas", params={"symbol": ticker, "token": api_key})
+        if not isinstance(payload, list):
+            raise RuntimeError("Finnhub/analistas: formato inesperado")
+        valid = [item for item in payload if isinstance(item, dict)]
+        value = sorted(valid, key=lambda x: str(x.get("period", "")), reverse=True)
+        picked = value[0] if value else None
+    except RuntimeError as exc:
+        LOG.warning("Analistas %s: %s", ticker, exc)
+        picked = None
+    cache["analysts"][ticker] = {"at": now().isoformat(), "value": picked}
+    return picked
+
+
+def surprise(actual, estimate):
+    if actual is None or estimate is None:
+        return 0, None
+    actual, estimate = number(actual), number(estimate)
+    if abs(estimate) < 1e-8:
+        return 0, None
+    percentage = (actual - estimate) / abs(estimate) * 100
+    return (1 if percentage > 1 else -1 if percentage < -1 else 0), percentage
+
+
+def analyst_score(value):
+    if not value:
+        return 0, "sem consenso"
+    try:
+        age = (now().date() - date.fromisoformat(str(value.get("period", ""))[:10])).days
+        if age < -35 or age > 90:
+            return 0, "consenso desatualizado"
+    except ValueError:
+        return 0, "data do consenso inválida"
+    positive = int(number(value.get("strongBuy"))) + int(number(value.get("buy")))
+    negative = int(number(value.get("strongSell"))) + int(number(value.get("sell")))
+    total = positive + negative + int(number(value.get("hold")))
+    if total < 3:
+        return 0, "poucos analistas"
+    ratio = (positive - negative) / total
+    return (1 if ratio >= .45 else -1 if ratio <= -.3 else 0), f"{total} classificações"
+
+
+def assess(market, report, recommendation, min_volume):
+    rating, explanation = analyst_score(recommendation)
+    if report is None:
+        return "SEM_RELATORIO", 0, None, None, explanation
+    eps_score, eps_pct = surprise(report.get("eps_actual"), report.get("eps_est"))
+    rev_score, rev_pct = surprise(report.get("rev_actual"), report.get("rev_est"))
+    score = rating + eps_score + rev_score
+    if eps_pct is None and rev_pct is None:
+        label = "SEM_COMPARACAO"
+    elif market["volume24"] < min_volume or market["mark"] <= 0 or not market["usdc"]:
+        label = "RISCO_LIQUIDEZ_OU_COLATERAL"
+    elif score >= 2:
+        label = "OBSERVAR_LONG"
+    elif score <= -2:
+        label = "OBSERVAR_SHORT"
+    else:
+        label = "INDEFINIDO"
+    return label, score, eps_pct, rev_pct, explanation
+
+
+def l2book(coin, max_spread):
+    raw = hl({"type": "l2Book", "coin": coin})
+    if not isinstance(raw, dict):
+        return None
+    levels = raw.get("levels")
+    if not isinstance(levels, list) or len(levels) != 2 or not levels[0] or not levels[1]:
+        return None
+    bid, ask = number(levels[0][0].get("px")), number(levels[1][0].get("px"))
+    ms = number(raw.get("time"))
+    seconds_old = now().timestamp() - ms / 1000 if ms else 1e9
+    if bid <= 0 or ask < bid or not 0 <= seconds_old <= 10:
+        return None
+    spread = (ask - bid) * 200 / (ask + bid)
+    if spread > max_spread:
+        return None
+    return {"bid": bid, "ask": ask, "spread": spread,
+            "at": datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat()}
+
+
+def risk_example(entry, direction, balance=1000, leverage=2,
+                 risk_pct=.5, stop_pct=2, take_pct=4, max_margin_pct=10):
+    if entry <= 0 or balance <= 0 or leverage <= 0 or stop_pct <= 0:
+        raise ValueError("Parâmetros de risco inválidos")
+    notional = min(balance * risk_pct / stop_pct, balance * max_margin_pct / 100 * leverage)
+    sign = 1 if direction == "LONG" else -1
+    return {
+        "entry": entry, "margin": notional / leverage, "notional": notional,
+        "stop": entry * (1 - sign * stop_pct / 100),
+        "take": entry * (1 + sign * take_pct / 100),
+        "loss": notional * stop_pct / 100,
+        "gain": notional * take_pct / 100,
+    }
+
+
+def notify(text):
+    token = os.getenv("TELEGRAM_TOKEN", "").strip()
+    chat = os.getenv("CHAT_ID", "").strip()
+    if not token or not chat:
+        return False
+    try:
+        response = json_request("POST", "https://api.telegram.org/bot" + token + "/sendMessage",
+                                "Telegram", data={"chat_id": chat, "text": text[:3900]})
+        return isinstance(response, dict) and response.get("ok", False) is True
+    except RuntimeError as exc:
+        LOG.warning("Telegram: %s", exc)
+        return False
+
+
+def notify_once(cache, key, text):
+    sent = cache.setdefault("sent", {})
+    if key not in sent and notify(text):
+        sent[key] = now().isoformat()
+        return True
+    return False
+
+
+def run_cycle(cache):
+    scan_time = now()
+    markets, failed = discover_markets()
+    if not markets:
+        raise RuntimeError("Nenhum mercado HIP-3 disponível")
+    directory = symbols(cache)
+    for m in markets:
+        match = directory.get(m["ticker"])
+        if match:
+            m.update(match)
+    write_csv("mercados_hip3.csv", list(markets[0]), markets)
+    matching = [m for m in markets if m["company"]]
+    finnhub_key = os.getenv("FINNHUB_API_KEY", "").strip()
+    calendar = earnings(cache, finnhub_key)
+    today = scan_time.date()
+    involved = sorted({m["ticker"] for m in matching
+                       if relevant_dates(calendar.get(m["ticker"], []), today) != (None, None)})
+    opinions = {}
+    for ticker in involved:
+        opinions[ticker] = analysts(cache, finnhub_key, ticker)
+        time.sleep(1.25)
+    rows = []
+    min_volume = setting("MIN_VOLUME_24H", 1_000_000, 0, 1_000_000_000)
+    max_spread = setting("MAX_SPREAD_PCT", .3, .01, 2)
+    for m in sorted(matching, key=lambda x: x["volume24"], reverse=True):
+        recent, next_report = relevant_dates(calendar.get(m["ticker"], []), today)
+        label, score, eps_pct, rev_pct, explanation = assess(
+            m, recent, opinions.get(m["ticker"]), min_volume)
+        rows.append({
+            "observado_utc": scan_time.isoformat(), "mercado": m["coin"],
+            "empresa": m["company"], "bolsa": m["listing"],
+            "mark_somente_referencia": m["mark"], "volume_24h": m["volume24"],
+            "ultimo_relatorio": recent["date"] if recent else "",
+            "proximos_resultados": next_report["date"] if next_report else "",
+            "surpresa_eps_pct": eps_pct, "surpresa_receitas_pct": rev_pct,
+            "score_exploratorio": score, "estado": label,
+        })
+        if next_report:
+            key = f"resultados:{m['coin']}:{next_report['date']}"
+            notify_once(cache, key,
+                f"📅 BOTIJA | Resultados próximos\n{m['company']} ({m['ticker']})\n"
+                f"Contrato: {m['coin']}\nData prevista: {next_report['date']}\n"
+                "Confirmar dia/hora na empresa. Não indica direção de preço.")
+        if label not in ("OBSERVAR_LONG", "OBSERVAR_SHORT"):
+            continue
+        try:
+            book = l2book(m["coin"], max_spread)
+        except RuntimeError as exc:
+            LOG.warning("%s: livro não disponível (%s)", m["coin"], exc)
+            continue
+        if book is None:
+            continue
+        direction = "LONG" if label == "OBSERVAR_LONG" else "SHORT"
+        entry = book["ask"] if direction == "LONG" else book["bid"]
+        risk = risk_example(
+            entry, direction, setting("PAPER_BALANCE_USDC", 1000, 10, 1_000_000),
+            setting("LEVERAGE_EXAMPLE", 2, 1, 3),
+            setting("RISK_PCT", .5, .1, 1),
+            setting("STOP_PCT", 2, .5, 5),
+            setting("TAKE_PCT", 4, 1, 15),
+            setting("MAX_MARGIN_PCT", 10, 1, 20),
+        )
+        alert = (
+            f"🔎 BOTIJA | HIP-3 | HIPÓTESE DE ESTUDO {direction}\n"
+            f"Empresa: {m['company']} ({m['ticker']})\nContrato: {m['coin']}\n"
+            f"Relatório: {recent['date']}\nPontuação: {score}, analistas: {explanation}\n"
+            f"Surpresa EPS: {eps_pct if eps_pct is not None else 'sem dados'}%\n"
+            f"Surpresa receitas: {rev_pct if rev_pct is not None else 'sem dados'}%\n"
+            f"Bid {book['bid']:.6g} | Ask {book['ask']:.6g} | Spread {book['spread']:.3f}%\n"
+            f"Livro observado em UTC: {book['at']}\n"
+            f"Exemplo TEÓRICO: entrada {entry:.6g}, SL {risk['stop']:.6g}, TP {risk['take']:.6g}\n"
+            f"Margem {risk['margin']:.2f} USDC, nocional {risk['notional']:.2f} USDC\n"
+            f"Perda no SL {risk['loss']:.2f} USDC; ganho bruto no TP {risk['gain']:.2f} USDC\n"
+            "SEM ORDEM REAL. Preço pode mudar; não inclui funding, taxas ou derrapagem. "
+            "Um ticker coincidente NÃO garante equivalência do contrato à ação."
+        )
+        LOG.info("Hipótese de estudo: %s, pontuação %s, %s", m["coin"], score, direction)
+        notify_once(cache, f"sinal:{m['coin']}:{recent['date']}:{label}", alert)
+    fields = [
+        "observado_utc", "mercado", "empresa", "bolsa",
+        "mark_somente_referencia", "volume_24h", "ultimo_relatorio",
+        "proximos_resultados", "surpresa_eps_pct", "surpresa_receitas_pct",
+        "score_exploratorio", "estado",
+    ]
+    write_csv("alertas.csv", fields, rows)
+    LOG.info("Ronda: %d mercados HIP-3, %d possíveis ações EUA, %d DEX sem resposta",
+             len(markets), len(matching), len(failed))
+    if os.getenv("SEND_DAILY_SUMMARY", "1") == "1":
+        notify_once(cache, "resumo:" + today.isoformat(),
+            f"📊 BOTIJA | {today.isoformat()}\n"
+            f"Mercados HIP-3 identificados: {len(markets)}\n"
+            f"Tickers de empresas EUA: {len(matching)}\n"
+            f"Não identificados: {len(markets)-len(matching)}\n"
+            f"DEX indisponíveis: {len(failed)}\n"
+            f"Calendário de resultados: {sum(len(v) for v in calendar.values())} eventos\n"
+            "Apenas estudo e simulação, sem transações.")
+    cache["sent"] = {key: when for key, when in cache.get("sent", {}).items()
+                     if (t := timestamp(when)) and now() - t < timedelta(days=45)}
+    save_cache(cache)
+
+
+def main():
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
+                        format="%(asctime)s %(levelname)s %(message)s")
+    loop = os.getenv("MODE", "once").lower() == "loop"
+    delay = int(setting("SCAN_INTERVAL_MIN", 15, 5, 1440)) * 60
+    while True:
+        cache = read_cache()
+        try:
+            run_cycle(cache)
+        except (RuntimeError, OSError, ValueError) as exc:
+            LOG.exception("Ronda sem sucesso; nenhuma ordem real: %s", exc)
+            save_cache(cache)
+        if not loop:
+            return
+        time.sleep(delay)
+
+
+if __name__ == "__main__":
+    main()
