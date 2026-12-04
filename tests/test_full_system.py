@@ -38,6 +38,22 @@ class FullSystemIntegrationTests(unittest.TestCase):
         self.wallet.close()
         self.temp.cleanup()
 
+    def test_calendar_keeps_numeric_international_symbols(self):
+        value = {"earningsCalendar": [{
+            "date": self.today,
+            "hour": "amc",
+            "symbol": "005930.KS",
+            "epsActual": 2.0, "epsEstimate": 1.8,
+            "revenueActual": 1000, "revenueEstimate": 950,
+        }]}
+        with (
+            patch.object(monitor, "json_request", return_value=value),
+            patch.dict("os.environ", {"FINNHUB_INTERNATIONAL": "1"}, clear=False)
+        ):
+            records = monitor.earnings({}, "test-key-not-real")
+        self.assertIn("005930.KS", records)
+        self.assertEqual(records["005930.KS"][0]["eps_actual"], 2.0)
+
     def test_all_markets_audited_one_trade_per_company(self):
         cache = {
             "pre_release_estimates": {
