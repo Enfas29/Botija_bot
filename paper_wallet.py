@@ -242,6 +242,47 @@ class PaperWallet:
             )
         return position_id, "aberta"
 
+    def queue_ten_trade_report(self):
+        """Envia um balanço por cada 10 fechos simulados, uma única vez.
+
+        A ordem dos fechos é persistida em SQLite. Não mistura retornos
+        percentuais com a evolução do saldo da conta.
+        """
+        rows = self.db.execute(
+            "SELECT id, pnl_net, entry_fee, exit_fee FROM paper_positions "
+            "WHERE status='CLOSED' ORDER BY closed_at, id"
+        ).fetchall()
+        total = len(rows)
+        if total < 10 or total % 10 != 0:
+            return False
+        group = rows[-10:]
+        profits = [float(p["pnl_net"]) for p in group]
+        wins = sum(p > 0.0000001 for p in profits)
+        losses = sum(p < -0.0000001 for p in profits)
+        even = 10 - wins - losses
+        pnl = sum(profits)
+        total_fees = sum(
+            float(p["entry_fee"]) + float(p["exit_fee"] or 0) for p in group
+        )
+        snapshot = self.snapshot()
+        group_num = total // 10
+        text = (
+            f"📊 BOTIJA | BALANÇO DE 10 OPERAÇÕES VIRTUAIS (Lote {group_num})\n"
+            f"Fechos contabilizados: {total - 9}–{total}\n"
+            f"Positivas: {wins} | Negativas: {losses} | Neutras: {even}\n"
+            f"Taxa de acerto: {wins * 10:.1f}%\n"
+            f"Lucro/prejuízo líquido do lote: {pnl:+.2f} USDC\n"
+            f"Resultado médio por posição: {pnl / 10:+.2f} USDC\n"
+            f"Taxas estimadas do lote: {total_fees:.2f} USDC\n"
+            f"Resultado realizado acumulado: {snapshot['realized']:+.2f} USDC\n"
+            f"Saldo disponível: {snapshot['cash']:.2f} USDC\n"
+            f"Posições abertas: {snapshot['open']}\n"
+            "Todos os valores são fictícios. Funding, execução real e "
+            "a profundidade completa de liquidez não estão incluídos."
+        )
+        self.queue(f"batch:{group_num}", text)
+        return True
+
     def update_open_positions(self, quote_reader):
         """Cotação atualizada por quem chama, que valida a frescura do livro."""
         events = []
@@ -300,5 +341,6 @@ class PaperWallet:
                         "SEM DINHEIRO REAL. Funding e condições reais de liquidação excluídos."
                     ), utcnow().isoformat()),
                 )
+            self.queue_ten_trade_report()
             events.append((p["id"], reason, net))
         return events
