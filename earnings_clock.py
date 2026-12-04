@@ -7,7 +7,7 @@ de alta frequência por suposição.
 """
 from __future__ import annotations
 
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -37,10 +37,26 @@ def scheduled_label(report, listing):
             return ("Faixa indicada: " + kind.upper()
                     + "; confirmar fuso, bolsa e horário no site da empresa")
         start, end = WINDOWS[kind]
+        portuguese_window = ""
+        try:
+            event_day = date.fromisoformat(str(report.get("date") or ""))
+            start_pt = datetime.combine(
+                event_day, start, tzinfo=NEW_YORK
+            ).astimezone(LISBON)
+            end_pt = datetime.combine(
+                event_day, end, tzinfo=NEW_YORK
+            ).astimezone(LISBON)
+            portuguese_window = (
+                f" | Portugal: {start_pt.strftime('%d/%m %H:%M')}-"
+                f"{end_pt.strftime('%d/%m %H:%M')}"
+            )
+        except (ValueError, TypeError):
+            pass
         return (
             f"Calendário: {LABELS[kind]} ({kind.upper()}). "
             f"Vigilância indicativa {start.strftime('%H:%M')}-"
-            f"{end.strftime('%H:%M')} Nova Iorque; "
+            f"{end.strftime('%H:%M')} Nova Iorque"
+            f"{portuguese_window}; "
             "hora exata da divulgação NÃO confirmada"
         )
     return "Horário ainda não confirmado; consultar relações com investidores"
