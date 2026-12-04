@@ -2,6 +2,7 @@
 import unittest
 from stock_universe import (
     classify_hip3_markets, coverage_summary, coverage_rows,
+    profile_identifies_company, validate_international_reporting,
 )
 
 
@@ -38,6 +39,44 @@ class StockUniverseTests(unittest.TestCase):
         rows = coverage_rows(self.markets, "2026-12-04")
         self.assertEqual(len(rows), 6)
         self.assertEqual(rows[1]["contrato_hip3"], "mkts:AAPL")
+
+    def test_international_verified_only_with_exact_profile(self):
+        from datetime import datetime, timezone
+        market = [{"coin": "xyz:SMSN", "dex": "xyz",
+                   "ticker": "SMSN", "usdc": True}]
+        classify_hip3_markets(market, {})
+        fetched = []
+        def profile(candidate):
+            fetched.append(candidate)
+            return {"ticker": "005930.KS", "name": "Samsung Electronics Co., Ltd."}
+        cache = {}
+        result = validate_international_reporting(
+            market, cache, profile,
+            datetime(2026, 12, 4, tzinfo=timezone.utc))
+        self.assertEqual(result["foreign_validated"], 1)
+        self.assertEqual(fetched, ["005930.KS"])
+        self.assertTrue(market[0]["paper_eligible"])
+        self.assertEqual(market[0]["earnings_symbol"], "005930.KS")
+        validate_international_reporting(
+            market, cache, profile,
+            datetime(2026, 12, 5, tzinfo=timezone.utc))
+        self.assertEqual(len(fetched), 1)
+
+    def test_international_wrong_company_remains_blocked(self):
+        market = [{"coin": "xyz:SMSN", "ticker": "SMSN", "usdc": True}]
+        classify_hip3_markets(market, {})
+        cache = {}
+        result = validate_international_reporting(
+            market, cache, lambda _: {
+                "ticker": "005930.KS", "name": "Different Company"
+            })
+        self.assertEqual(result["foreign_validated"], 0)
+        self.assertFalse(market[0]["paper_eligible"])
+
+    def test_cannot_trust_unverified_profile(self):
+        self.assertFalse(profile_identifies_company(
+            "000660.KS", "SK Hynix", {"ticker": "005930.KS", "name": "SK Hynix"}
+        ))
 
     def test_exclusion_overrides_symbol_directory(self):
         us = dict(self.directory)
