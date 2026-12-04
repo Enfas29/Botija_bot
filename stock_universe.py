@@ -7,6 +7,8 @@ vários contratos/dexes, e o nome não prova equivalência à ação subjacente.
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime, timedelta, timezone
+import re
 
 # Referências de empresas estrangeiras (símbolos usados por mercados HIP-3).
 # A ausência de um símbolo aqui nunca o remove do inventário; classifica como
@@ -104,6 +106,77 @@ def classify_hip3_markets(markets, us_stock_directory):
             ),
         })
     return markets
+
+
+def _name_parts(value):
+    norm = re.sub(r"[^a-z0-9 ]", " ", str(value or "").lower())
+    skip = {"co", "inc", "ltd", "corp", "corporation", "company", "limited"}
+    return [word for word in norm.split() if word not in skip]
+
+
+def profile_identifies_company(candidate, expected_name, profile):
+    """Só autoriza mapeamento quando o fornecedor identifica ticker e nome."""
+    if not isinstance(profile, dict):
+        return False
+    if str(profile.get("ticker") or "").upper() != candidate.upper():
+        return False
+    expected = _name_parts(expected_name)
+    actual = _name_parts(profile.get("name"))
+    if not expected or not actual:
+        return False
+    # Título comercial pode conter os sufixos Inc, Group, Holding etc.;
+    # exige o nome principal, não apenas uma palavra genérica.
+    return actual[:min(2, len(expected))] == expected[:min(2, len(expected))]
+
+
+def validate_international_reporting(markets, cache, fetch_profile, moment=None):
+    """Valida símbolo internacional antes de consultar calendário/abrir paper.
+
+    Nenhum símbolo é automaticamente assumido. Guarda apenas a aprovação,
+    nunca um segredo Finnhub. As consultas ficam limitadas a uma por dia
+    por ticker com falha, e a uma por semana em caso de sucesso.
+    """
+    now_utc = moment or datetime.now(timezone.utc)
+    mapping = cache.setdefault("international_reporting_validations", {})
+    candidates = {
+        m["ticker"]: (m.get("reporting_candidate"), m.get("company"))
+        for m in markets if m.get("asset_class") == "ACAO_INTERNACIONAL"
+        and m.get("reporting_candidate")
+    }
+    for ticker, (candidate, company) in candidates.items():
+        entry = mapping.get(ticker) or {}
+        try:
+            last = datetime.fromisoformat(entry["checked_at"])
+            last = last if last.tzinfo else last.replace(tzinfo=timezone.utc)
+            fresh = (now_utc - last) < timedelta(
+                days=7 if entry.get("valid") else 1
+            )
+        except (KeyError, TypeError, ValueError):
+            fresh = False
+        if not fresh:
+            try:
+                profile = fetch_profile(candidate)
+            except Exception:
+                profile = None
+            good = profile_identifies_company(candidate, company, profile)
+            mapping[ticker] = {
+                "candidate": candidate, "valid": good,
+                "checked_at": now_utc.isoformat()
+            }
+        else:
+            good = bool(entry.get("valid") and entry.get("candidate") == candidate)
+        if good:
+            for market in markets:
+                if market.get("ticker") == ticker and market.get("asset_class") == "ACAO_INTERNACIONAL":
+                    market["earnings_symbol"] = candidate
+                    market["paper_eligible"] = True
+                    market["identity_basis"] = "perfil_finnhub_verificado"
+    return {
+        "foreign_checked": len(candidates),
+        "foreign_validated": sum(
+            bool(mapping.get(ticker, {}).get("valid")) for ticker in candidates
+        )
+    }
 
 
 def coverage_summary(markets):
