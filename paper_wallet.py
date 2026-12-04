@@ -80,6 +80,14 @@ class PaperWallet:
             pnl_net REAL, close_reason TEXT
         );
         CREATE INDEX IF NOT EXISTS paper_positions_open_idx ON paper_positions(status);
+        CREATE TABLE IF NOT EXISTS paper_opportunities (
+            coin TEXT NOT NULL, ticker TEXT NOT NULL,
+            company TEXT NOT NULL, event_date TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+            status TEXT NOT NULL, eps_surprise_pct REAL,
+            revenue_surprise_pct REAL,
+            PRIMARY KEY (coin, event_date)
+        );
         CREATE TABLE IF NOT EXISTS paper_outbox (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             key TEXT NOT NULL UNIQUE, content TEXT NOT NULL,
@@ -253,6 +261,39 @@ class PaperWallet:
                 ), stamp),
             )
         return position_id, "aberta"
+
+    def record_opportunity(self, coin, ticker, company, event_date, status,
+                           eps_surprise=None, revenue_surprise=None):
+        """Audita oportunidades, incluindo rejeições. Uma linha/evento/DEX."""
+        if not event_date:
+            return False
+        stamp = utcnow().isoformat()
+        with self.db:
+            self.db.execute(
+                """INSERT INTO paper_opportunities
+                (coin,ticker,company,event_date,first_seen_at,last_seen_at,
+                 status,eps_surprise_pct,revenue_surprise_pct)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(coin,event_date) DO UPDATE SET
+                    last_seen_at=excluded.last_seen_at,
+                    status=excluded.status,
+                    eps_surprise_pct=excluded.eps_surprise_pct,
+                    revenue_surprise_pct=excluded.revenue_surprise_pct
+                """,
+                (coin, ticker, company, event_date, stamp, stamp,
+                 status, eps_surprise, revenue_surprise),
+            )
+        return True
+
+    def opportunity_summary(self, calendar_day=None):
+        """Resumo da auditoria; contagem de eventos identificados por dia."""
+        day = calendar_day or utcnow().date().isoformat()
+        results = self.db.execute(
+            """SELECT status, COUNT(*) AS n FROM paper_opportunities
+               WHERE substr(first_seen_at,1,10)=?
+               GROUP BY status""", (day,),
+        ).fetchall()
+        return {r["status"]: int(r["n"]) for r in results}
 
     def queue_ten_trade_report(self):
         """Envia um balanço por cada 10 fechos simulados, uma única vez.
