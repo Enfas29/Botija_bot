@@ -67,6 +67,34 @@ class PaperWalletTests(unittest.TestCase):
             "abc:NVDA", "NVDA", "NVIDIA", "2026-12-01", "LONG",
             {"bid": 101, "ask": 100})[1], "spread_invalido")
 
+    def test_summary_after_ten_closed_positions(self):
+        for i in range(10):
+            coin = f"stock:S{i}"
+            pos, result = self.wallet.try_open(
+                coin, f"S{i}", "Teste",
+                "2026-12-01", "LONG", self.quote)
+            self.assertEqual(result, "aberta")
+            quote = (
+                {"bid": 104.5, "ask": 104.6} if i < 7
+                else {"bid": 95.0, "ask": 95.1}
+            )
+            closes = self.wallet.update_open_positions(lambda _: quote)
+            self.assertEqual(len(closes), 1)
+        batch = self.wallet.db.execute(
+            "SELECT key, content FROM paper_outbox WHERE key LIKE 'batch:%'"
+        ).fetchall()
+        self.assertEqual(len(batch), 1)
+        self.assertEqual(batch[0]["key"], "batch:1")
+        self.assertIn("Positivas: 7", batch[0]["content"])
+        self.assertIn("Negativas: 3", batch[0]["content"])
+        self.assertIn("Taxa de acerto: 70.0%", batch[0]["content"])
+        self.wallet.close()
+        self.wallet = PaperWallet(self.path)
+        self.assertEqual(self.wallet.queue_ten_trade_report(), True)
+        self.assertEqual(self.wallet.db.execute(
+            "SELECT COUNT(*) FROM paper_outbox WHERE key LIKE 'batch:%'"
+        ).fetchone()[0], 1)
+
     def test_reserve_and_four_positions(self):
         for i in range(4):
             self.assertEqual(self.wallet.try_open(
