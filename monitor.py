@@ -617,34 +617,64 @@ def run_cycle(cache, paper=None):
     save_cache(cache)
 
 
+def poll_virtual_positions(paper):
+    """Segue apenas posições fictícias entre rondas de análise fundamental."""
+    if paper is None or not paper.open_positions():
+        return
+    max_spread = setting("PAPER_MAX_EXIT_SPREAD_PCT", 5, .2, 50)
+    def quote_for_position(coin):
+        try:
+            return l2book(coin, max_spread)
+        except RuntimeError as exc:
+            LOG.warning("Sem livro recente para %s: %s", coin, exc)
+            return None
+    paper.update_open_positions(quote_for_position)
+
+
+def send_outbox(paper):
+    if paper is None:
+        return
+    # A mensagem permanece no SQLite enquanto o envio não tiver sucesso.
+    for message in paper.messages(20):
+        if not notify(message["content"]):
+            break
+        paper.mark_sent(message["id"])
+
+
 def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(message)s")
     loop = os.getenv("MODE", "once").lower() == "loop"
     delay = int(setting("SCAN_INTERVAL_MIN", 15, 5, 1440)) * 60
+    poll_seconds = int(setting("PAPER_POLL_SECONDS", 30, 15, 300))
     paper = None
     if os.getenv("PAPER_ENABLED", "1") == "1":
         initial = setting("PAPER_BALANCE_USDC", 1000, 10, 1_000_000)
         paper = PaperWallet(ROOT / "paper_wallet.sqlite3", initial_cash=initial)
         LOG.info("Carteira virtual carregada; saldo persistido sem reposição automática")
+    next_scan = 0.0
     try:
         while True:
-            cache = read_cache()
-            try:
-                run_cycle(cache, paper)
-            except (RuntimeError, OSError, ValueError) as exc:
-                LOG.exception("Ronda sem sucesso; nenhuma ordem real: %s", exc)
-                save_cache(cache)
-            finally:
-                if paper is not None:
-                    # A mensagem permanece no SQLite enquanto não for enviada.
-                    for message in paper.messages(20):
-                        if not notify(message["content"]):
-                            break
-                        paper.mark_sent(message["id"])
+            if time.monotonic() >= next_scan:
+                cache = read_cache()
+                try:
+                    run_cycle(cache, paper)
+                except (RuntimeError, OSError, ValueError) as exc:
+                    LOG.exception("Ronda sem sucesso; nenhuma ordem real: %s", exc)
+                    save_cache(cache)
+                finally:
+                    next_scan = time.monotonic() + delay
+            elif paper is not None:
+                try:
+                    poll_virtual_positions(paper)
+                except (RuntimeError, OSError, ValueError) as exc:
+                    LOG.warning("Monitorização de posições virtuais falhou: %s", exc)
+            send_outbox(paper)
             if not loop:
                 return
-            time.sleep(delay)
+            # A cadência curta reduz o risco de não detetar movimentos rápidos,
+            # mas não impede gaps nem garante saída com perda máxima de 3%.
+            time.sleep(min(poll_seconds, max(1.0, next_scan - time.monotonic())))
     finally:
         if paper is not None:
             paper.close()
