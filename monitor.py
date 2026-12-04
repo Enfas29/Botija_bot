@@ -649,20 +649,71 @@ def run_cycle(cache, paper=None):
         "id_confirmada_por", "modo_paper_permitido", "resultado_paper",
     ]
     write_csv("alertas.csv", fields, rows)
-    LOG.info("Ronda: %d mercados HIP-3, %d possíveis ações EUA, %d DEX sem resposta",
-             len(markets), len(matching), len(failed))
+    statuses = {}
+    for row in rows:
+        key = str(row["estado"])
+        statuses[key] = statuses.get(key, 0) + 1
+    reporting_symbols = {
+        m.get("earnings_symbol") for m in matching if m.get("earnings_symbol")
+    }
+    events_today = set()
+    events_in_7d = set()
+    for symbol in reporting_symbols:
+        for report in calendar.get(symbol, []):
+            try:
+                dt = date.fromisoformat(report["date"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            if dt == today:
+                events_today.add((symbol, report["date"]))
+            if 0 <= (dt - today).days <= 7:
+                events_in_7d.add((symbol, report["date"]))
+    diagnostic = {
+        "scan_utc": scan_time.isoformat(), **coverage,
+        "foreign_validation": foreign_validation,
+        "dexes_failed": failed,
+        "finnhub_calendar_coverage": cache.get("earnings", {}).get("coverage", "indisponivel"),
+        "finnhub_calendar_last_update": cache.get("earnings", {}).get("at", ""),
+        "earnings_today": len(events_today),
+        "earnings_next_7d": len(events_in_7d),
+        "known_financial_symbols": len(reporting_symbols),
+        "signal_statuses": statuses,
+    }
+    dest = ROOT / "estado_botija.json"
+    temp = ROOT / "estado_botija.tmp"
+    temp.write_text(json.dumps(diagnostic, indent=2, ensure_ascii=False),
+                    encoding="utf-8")
+    temp.replace(dest)
+    LOG.info(
+        "HIP-3: %d contratos; %d empresas únicas; %d internacionais; "
+        "%d sem identificar; %d resultados hoje; %d DEX indisponíveis",
+        coverage["hip3_contracts"],
+        coverage["unique_companies_by_ticker"],
+        coverage["international_tickers"],
+        coverage["unknown_contracts"],
+        len(events_today), len(failed),
+    )
     if os.getenv("SEND_DAILY_SUMMARY", "1") == "1":
         summary = (
             f"📊 BOTIJA | {today.isoformat()}\n"
-            f"Mercados HIP-3 identificados: {len(markets)}\n"
-            f"Tickers de empresas EUA: {len(matching)}\n"
-            f"Não identificados: {len(markets)-len(matching)}\n"
+            f"Contratos HIP-3 identificados: {coverage['hip3_contracts']}\n"
+            f"Contratos associados a ações: {coverage['stock_contracts']}\n"
+            f"Empresas distintas (símbolo): {coverage['unique_companies_by_ticker']}\n"
+            f"Internacionais identificadas: {coverage['international_tickers']}\n"
+            f"Internacionais com ticker Finnhub validado: {foreign_validation['foreign_validated']}\n"
+            f"Contratos ainda por classificar: {coverage['unknown_contracts']}\n"
             f"DEX indisponíveis: {len(failed)}\n"
-            f"Calendário de resultados: {sum(len(v) for v in calendar.values())} eventos\n"
+            f"Resultados de empresas monitorizadas hoje: {len(events_today)}\n"
+            f"Resultados previstos próximos 7 dias: {len(events_in_7d)}\n"
+            f"Fonte do calendário: {diagnostic['finnhub_calendar_coverage']}\n"
+            "Limites: contratos desconhecidos e dados sem estimativa prévia não geram ordens.\n"
         )
         if paper is not None:
             snap = paper.snapshot()
+            opportunity_statuses = paper.opportunity_summary(today.isoformat())
             summary += (
+                f"Eventos analisados pela primeira vez hoje: "
+                f"{sum(opportunity_statuses.values())}\n"
                 f"💰 Carteira VIRTUAL\n"
                 f"Saldo disponível: {snap['cash']:.2f} USDC\n"
                 f"Margem reservada: {snap['reserved_margin']:.2f} USDC\n"
