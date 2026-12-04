@@ -61,6 +61,7 @@ class FullSystemIntegrationTests(unittest.TestCase):
         }
         with (
             patch.object(monitor, "ROOT", self.root),
+            patch.object(monitor, "CACHE", self.root / "cache.json"),
             patch.object(monitor, "discover_markets", return_value=(self.markets, [])),
             patch.object(monitor, "symbols", return_value={
                 "NVDA": {"company": "NVIDIA Corporation", "listing": "NASDAQ"}
