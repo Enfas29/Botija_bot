@@ -22,6 +22,10 @@ from dotenv import load_dotenv
 from paper_wallet import PaperWallet
 from official_sources import monitor_companies
 from reference_links import research_rows, telegram_links
+from stock_universe import (
+    classify_hip3_markets, coverage_rows, coverage_summary,
+    validate_international_reporting,
+)
 
 load_dotenv()
 LOG = logging.getLogger("botija")
@@ -131,10 +135,11 @@ def discover_markets():
             for asset, ctx in zip(assets, contexts):
                 if not isinstance(asset, dict) or not isinstance(ctx, dict) or asset.get("isDelisted"):
                     continue
-                coin = str(asset.get("name", ""))
-                ticker = coin.split(":")[-1].upper()
+                raw_coin = str(asset.get("name", ""))
+                ticker = raw_coin.split(":")[-1].upper()
                 if not SYM.fullmatch(ticker):
                     continue
+                coin = raw_coin if raw_coin.startswith(name + ":") else f"{name}:{ticker}"
                 results.append({
                     "dex": name, "coin": coin, "ticker": ticker,
                     "mark": number(ctx.get("markPx")),
@@ -197,7 +202,8 @@ def earnings(cache, api_key):
     """O calendário é dependente do plano Finnhub; sem acesso não inventa eventos."""
     saved = cache.get("earnings", {})
     last = timestamp(saved.get("at"))
-    if last and now() - last < timedelta(hours=6):
+    if last and now() - last < timedelta(
+            minutes=setting("EARNINGS_CACHE_MIN", 15, 5, 120)):
         return saved.get("events", {})
     if not api_key:
         LOG.warning("Sem chave Finnhub: só inventário HIP-3")
@@ -206,11 +212,22 @@ def earnings(cache, api_key):
     params = {
         "from": (today - timedelta(days=15)).isoformat(),
         "to": (today + timedelta(days=45)).isoformat(),
-        "international": "false", "token": api_key,
+        "international": "true" if os.getenv("FINNHUB_INTERNATIONAL", "1") == "1"
+        else "false", "token": api_key,
     }
     try:
-        raw = json_request("GET", API_FINNHUB + "/calendar/earnings",
-                           "Finnhub/calendário", params=params)
+        try:
+            raw = json_request("GET", API_FINNHUB + "/calendar/earnings",
+                               "Finnhub/calendário", params=params)
+            coverage = "internacional" if params["international"] == "true" else "eua"
+        except RuntimeError as err:
+            if params["international"] != "true":
+                raise
+            LOG.warning("Calendário internacional inacessível: %s; a tentar EUA", err)
+            params["international"] = "false"
+            raw = json_request("GET", API_FINNHUB + "/calendar/earnings",
+                               "Finnhub/calendário EUA", params=params)
+            coverage = "eua"
         items = raw.get("earningsCalendar", []) if isinstance(raw, dict) else None
         if not isinstance(items, list):
             raise RuntimeError("Finnhub/calendário: formato inesperado")
@@ -227,7 +244,10 @@ def earnings(cache, api_key):
                 "eps_actual": row.get("epsActual"), "eps_est": row.get("epsEstimate"),
                 "rev_actual": row.get("revenueActual"), "rev_est": row.get("revenueEstimate"),
             })
-        cache["earnings"] = {"at": now().isoformat(), "events": grouped}
+        cache["earnings"] = {
+            "at": now().isoformat(), "events": grouped,
+            "coverage": coverage, "events_count": sum(map(len, grouped.values()))
+        }
         return grouped
     except RuntimeError as exc:
         LOG.warning("%s; sem resultados não existem sinais", exc)
@@ -464,13 +484,26 @@ def run_cycle(cache, paper=None):
     if not markets:
         raise RuntimeError("Nenhum mercado HIP-3 disponível")
     directory = symbols(cache)
-    for m in markets:
-        match = directory.get(m["ticker"])
-        if match:
-            m.update(match)
-    write_csv("mercados_hip3.csv", list(markets[0]), markets)
-    matching = [m for m in markets if m["company"]]
     finnhub_key = os.getenv("FINNHUB_API_KEY", "").strip()
+    classify_hip3_markets(markets, directory)
+    if finnhub_key:
+        def foreign_profile(symbol):
+            profile = json_request(
+                "GET", API_FINNHUB + "/stock/profile2", "Finnhub/perfil",
+                params={"symbol": symbol, "token": finnhub_key}
+            )
+            time.sleep(.65)
+            return profile
+        foreign_validation = validate_international_reporting(
+            markets, cache, foreign_profile)
+    else:
+        foreign_validation = {"foreign_checked": 0, "foreign_validated": 0}
+    coverage = coverage_summary(markets)
+    write_csv("mercados_hip3.csv", list(markets[0]), markets)
+    detailed = coverage_rows(markets, scan_time.isoformat())
+    if detailed:
+        write_csv("cobertura_hip3.csv", list(detailed[0]), detailed)
+    matching = [m for m in markets if m["company"]]
     calendar = earnings(cache, finnhub_key)
     prior_consensus = snapshot_consensus_before_release(cache, calendar, scan_time.date())
     try:
@@ -486,8 +519,11 @@ def run_cycle(cache, paper=None):
     if catalog:
         write_csv("fontes_empresas.csv", list(catalog[0].keys()), catalog)
     today = scan_time.date()
-    involved = sorted({m["ticker"] for m in matching
-                       if relevant_dates(calendar.get(m["ticker"], []), today) != (None, None)})
+    involved = sorted({
+        m["earnings_symbol"] for m in matching if m.get("earnings_symbol")
+        and relevant_dates(calendar.get(m["earnings_symbol"], []), today)
+        != (None, None)
+    })
     opinions = {}
     for ticker in involved:
         opinions[ticker] = analysts(cache, finnhub_key, ticker)
@@ -496,13 +532,20 @@ def run_cycle(cache, paper=None):
     min_volume = setting("MIN_VOLUME_24H", 1_000_000, 0, 1_000_000_000)
     max_spread = setting("MAX_SPREAD_PCT", .3, .01, 2)
     for m in sorted(matching, key=lambda x: x["volume24"], reverse=True):
-        recent, next_report = relevant_dates(calendar.get(m["ticker"], []), today)
+        reporting_symbol = m.get("earnings_symbol") or ""
+        recent, next_report = relevant_dates(
+            calendar.get(reporting_symbol, []), today
+        )
         compared_report = report_with_prior_consensus(
-            recent, m["ticker"], prior_consensus)
+            recent, reporting_symbol, prior_consensus)
         label, score, eps_pct, rev_pct, explanation = assess(
             m, compared_report, opinions.get(m["ticker"]), min_volume)
         if recent and compared_report is None:
             label = "SEM_ESTIMATIVA_ANTERIOR"
+        if not reporting_symbol:
+            label = "IDENTIDADE_FINANCEIRA_NAO_VALIDADA"
+        elif not m.get("paper_eligible") and label in ("OBSERVAR_LONG", "OBSERVAR_SHORT"):
+            label = "CONTRATO_PENDENTE_VALIDACAO"
         rows.append({
             "observado_utc": scan_time.isoformat(), "mercado": m["coin"],
             "empresa": m["company"], "bolsa": m["listing"],
@@ -511,6 +554,10 @@ def run_cycle(cache, paper=None):
             "proximos_resultados": next_report["date"] if next_report else "",
             "surpresa_eps_pct": eps_pct, "surpresa_receitas_pct": rev_pct,
             "score_exploratorio": score, "estado": label,
+            "classe_ativo": m.get("asset_class"),
+            "simbolo_financeiro": reporting_symbol,
+            "id_confirmada_por": m.get("identity_basis"),
+            "modo_paper_permitido": bool(m.get("paper_eligible")),
         })
         if next_report:
             key = f"resultados:{m['coin']}:{next_report['date']}"
@@ -582,7 +629,8 @@ def run_cycle(cache, paper=None):
         "observado_utc", "mercado", "empresa", "bolsa",
         "mark_somente_referencia", "volume_24h", "ultimo_relatorio",
         "proximos_resultados", "surpresa_eps_pct", "surpresa_receitas_pct",
-        "score_exploratorio", "estado",
+        "score_exploratorio", "estado", "classe_ativo", "simbolo_financeiro",
+        "id_confirmada_por", "modo_paper_permitido",
     ]
     write_csv("alertas.csv", fields, rows)
     LOG.info("Ronda: %d mercados HIP-3, %d possíveis ações EUA, %d DEX sem resposta",
