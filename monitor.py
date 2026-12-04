@@ -768,6 +768,47 @@ def run_cycle(cache, paper=None):
     save_cache(cache)
 
 
+def poll_fast_earnings(cache, paper=None):
+    """Consulta o calendário rapidamente nas janelas EUA, sem fazer scraping.
+
+    Não confunde o primeiro instante em que a API fornece os números com a
+    hora verdadeira do comunicado. Só volta a analisar toda a Hyperliquid
+    quando aparece um novo conjunto de resultados de uma empresa seguida.
+    """
+    api_key = os.getenv("FINNHUB_API_KEY", "").strip()
+    if not api_key:
+        return False
+    current = (cache.get("earnings") or {})
+    events = current.get("events") or {}
+    tickers = cache.get("us_watch_symbols") or []
+    if not watch_window(events, tickers, now()):
+        return False
+    last_fetch = current.get("at")
+    updated = earnings(cache, api_key, force_refresh=True)
+    if (cache.get("earnings") or {}).get("at") == last_fetch:
+        return False
+    found = record_first_observation(cache, updated, tickers, now())
+    save_cache(cache)
+    if not found:
+        return False
+    for event in found:
+        msg = (
+            f"⚡ BOTIJA | RESULTADOS IDENTIFICADOS PELA API\n"
+            f"Empresa: {event['ticker']} | Data: {event['date']}\n"
+            f"Primeira observação UTC: {event['first_seen_utc']}\n"
+            "A fonte de dados é Finnhub; esta não é necessariamente a "
+            "hora oficial da publicação. Conferir o comunicado original."
+        )
+        key = f"actual-observado:{event['ticker']}:{event['date']}"
+        if paper is None:
+            notify_once(cache, key, msg)
+        else:
+            paper.queue(key, msg)
+    LOG.info("Resultados acabados de aparecer na Finnhub: %d", len(found))
+    run_cycle(cache, paper)
+    return True
+
+
 def poll_virtual_positions(paper):
     """Segue apenas posições fictícias entre rondas de análise fundamental."""
     if paper is None or not paper.open_positions():
@@ -798,12 +839,14 @@ def main():
     loop = os.getenv("MODE", "once").lower() == "loop"
     delay = int(setting("SCAN_INTERVAL_MIN", 15, 5, 1440)) * 60
     poll_seconds = int(setting("PAPER_POLL_SECONDS", 30, 15, 300))
+    fast_interval = int(setting("EARNINGS_FAST_POLL_SECONDS", 120, 60, 600))
     paper = None
     if os.getenv("PAPER_ENABLED", "1") == "1":
         initial = setting("PAPER_BALANCE_USDC", 1000, 10, 1_000_000)
         paper = PaperWallet(ROOT / "paper_wallet.sqlite3", initial_cash=initial)
         LOG.info("Carteira virtual carregada; saldo persistido sem reposição automática")
     next_scan = 0.0
+    next_watch_check = 0.0
     try:
         while True:
             if time.monotonic() >= next_scan:
@@ -815,7 +858,22 @@ def main():
                     save_cache(cache)
                 finally:
                     next_scan = time.monotonic() + delay
-            elif paper is not None:
+            elif time.monotonic() >= next_watch_check:
+                cache = read_cache()
+                session_active = watch_window(
+                    (cache.get("earnings") or {}).get("events") or {},
+                    cache.get("us_watch_symbols") or [], now()
+                )
+                try:
+                    if session_active and poll_fast_earnings(cache, paper):
+                        next_scan = time.monotonic() + delay
+                except (RuntimeError, OSError, ValueError) as exc:
+                    LOG.warning("Verificação rápida de resultados indisponível: %s", exc)
+                finally:
+                    next_watch_check = time.monotonic() + (
+                        fast_interval if session_active else 60
+                    )
+            if paper is not None:
                 try:
                     poll_virtual_positions(paper)
                 except (RuntimeError, OSError, ValueError) as exc:
