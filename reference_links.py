@@ -1,7 +1,9 @@
 """Referências de pesquisa para conferência humana de sinais Botija.
 
-Não extrai valores de terceiros. O Yahoo/Investing/TradingView são links
-para consulta; cotações usadas em simulação vêm da Hyperliquid.
+Bloomberg é a fonte de consenso preferida para validação manual. SEM
+licenciamento e ligação API, não extrai dados Bloomberg nem afirma ter as
+estimativas Bloomberg. A simulação usa cotações reais HIP-3 e estimativas
+Finnhub disponíveis, identificadas pela sua proveniência.
 """
 from __future__ import annotations
 
@@ -22,7 +24,14 @@ def links_for_company(ticker, listing="", website=None, cik=None):
         tv_symbol = f"NASDAQ:{ticker}"
     else:
         tv_symbol = ticker  # procurar e confirmar a bolsa manualmente
+    us_equity = listing in ("NASDAQ", "OUTRA_USA")
+    terminal_code = f"{ticker} US Equity" if us_equity else ""
     links = {
+        "bloomberg_market": "https://www.bloomberg.com/markets/stocks",
+        "bloomberg_terminal_ee": (terminal_code + " EE") if terminal_code else "",
+        "bloomberg_terminal_eeb": (terminal_code + " EEB") if terminal_code else "",
+        "bloomberg_terminal_eeo": (terminal_code + " EEO") if terminal_code else "",
+        "bloomberg_consensus_status": "NAO_LIGADO_API",
         "sec_cik": "",
         "sec": "https://www.sec.gov/edgar/search/",
         "company_website": "",
@@ -86,8 +95,12 @@ def telegram_links(ticker, listing, cache):
     if d.get("company_website"):
         result.append("Site da empresa: " + d["company_website"])
     result.extend([
+        "Bloomberg (estimativas preferidas para conferência): " + d["bloomberg_market"],
+        ("Bloomberg Terminal (subscrição, EE/EEB/EEO): "
+         + (d["bloomberg_terminal_ee"] or "confirmar bolsa e ticker")),
+        "Estado dos números Bloomberg no Botija: SEM_ACESSO_AUTOMATICO",
         "Documentos SEC: " + d["sec"],
-        "Analistas Yahoo: " + d["yahoo_analysts"],
+        "Analistas Yahoo (fonte alternativa): " + d["yahoo_analysts"],
         "Resultados Investing (pesquisa): " + d["investing_search"],
         "TradingView (ação, confirmar bolsa): " + d["tradingview_chart"],
     ])
