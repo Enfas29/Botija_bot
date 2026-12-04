@@ -172,6 +172,18 @@ class PaperWallet:
             "SELECT id FROM paper_positions WHERE signal_key=?", (key,)
         ).fetchone():
             return None, "ja_experimentado"
+        # A mesma apresentação de resultados não deve originar várias
+        # entradas fictícias só porque a empresa aparece em várias DEX.
+        if self.db.execute(
+            "SELECT id FROM paper_positions WHERE ticker=? AND report_date=?",
+            (ticker, report_date)
+        ).fetchone():
+            return None, "evento_ja_experimentado"
+        if self.db.execute(
+            "SELECT id FROM paper_positions WHERE ticker=? AND status='OPEN'",
+            (ticker,)
+        ).fetchone():
+            return None, "empresa_ja_em_posicao"
         if self.db.execute(
             "SELECT id FROM paper_positions WHERE coin=? AND status='OPEN'", (coin,)
         ).fetchone():
