@@ -369,7 +369,8 @@ def monitor_companies(markets, cache, api_key, emit):
     """Cobre todos os tickers ao longo de rondas; orçamento API rotativo."""
     if os.getenv("OFFICIAL_MONITOR_ENABLED", "1") != "1":
         return {"companies": 0, "sec": 0, "ir": 0}
-    names = {m["ticker"]: m["company"] for m in markets if m.get("company")}
+    names = {m["ticker"]: (m["company"], m.get("earnings_symbol") or "")
+             for m in markets if m.get("company")}
     if not names:
         return {"companies": 0, "sec": 0, "ir": 0}
     saved = cache.setdefault("official_sources", {})
@@ -381,26 +382,31 @@ def monitor_companies(markets, cache, api_key, emit):
     if not user_agent:
         LOG.warning("SEC inativo: configurar SEC_USER_AGENT com email de contacto real")
     sec_map = sec_ticker_map(saved, user_agent) if user_agent else {}
-    max_companies = int(os.getenv("OFFICIAL_PER_CYCLE", "5"))
-    max_companies = max(1, min(15, max_companies))
+    try:
+        max_companies = int(os.getenv("OFFICIAL_PER_CYCLE", "12"))
+    except ValueError:
+        max_companies = 12
+    max_companies = max(1, min(20, max_companies))
     due = []
-    for ticker, company in names.items():
+    for ticker, (company, reporting_symbol) in names.items():
         poll = cache_item(polls, ticker)
         do_sec = bool(sec_map) and not recent(poll.get("sec"), 6)
         do_ir = bool(api_key) and not recent(poll.get("ir"), 12)
         if do_sec or do_ir:
             last = min((parsed_time(poll.get("sec")) or datetime(2000, 1, 1, tzinfo=TODAY)),
                        (parsed_time(poll.get("ir")) or datetime(2000, 1, 1, tzinfo=TODAY)))
-            due.append((last, ticker, company, do_sec, do_ir))
+            due.append((last, ticker, company, reporting_symbol, do_sec, do_ir))
     checked_sec = checked_ir = 0
-    for _, ticker, company, do_sec, do_ir in sorted(due)[:max_companies]:
+    for _, ticker, company, reporting_symbol, do_sec, do_ir in sorted(due)[:max_companies]:
         if do_sec:
             process_sec(ticker, company, sec_map, user_agent, emit)
             polls.setdefault(ticker, {})["sec"] = now().isoformat()
             checked_sec += 1
             time.sleep(.3)
         if do_ir:
-            website = company_profile(saved, api_key, ticker)
+            website = company_profile(
+                saved, api_key, reporting_symbol or ticker
+            )
             if website:
                 process_website(ticker, company, website, saved, emit)
             polls.setdefault(ticker, {})["ir"] = now().isoformat()
