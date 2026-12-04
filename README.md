@@ -158,3 +158,14 @@ SCAN_INTERVAL_MIN=15
 ```
 
 Quando for fornecido o site dos analistas, verificar primeiro se disponibiliza API ou dados históricos autorizados, com hora da estimativa. Não confundir estimativas EPS/receitas com simples recomendações Buy/Sell ou preços-alvo.
+
+
+## V0.5 — Bloomberg como fonte de consenso para validação
+
+A fonte identificada pelo utilizador é a **Bloomberg**. O catálogo `fontes_empresas.csv` e as mensagens Telegram incluem agora a referência `bloomberg.com/markets/stocks` e, para ações dos EUA com símbolo reconhecido, os comandos do **Bloomberg Terminal** `TICKER US Equity EE`, `EEB` e `EEO`. Para mercados fora dos EUA o ticker Bloomberg não é inferido.
+
+**Estado de integração:** `bloomberg_consensus_status=NAO_LIGADO_API`. Não existe ligação autorizada nem licença de dados Bloomberg configurada. O Botija **não recolhe nem inventa números Bloomberg** e não utiliza scraping de páginas protegidas. Mantém a Finnhub como fonte de estimativas operacionais, explicitamente marcada nos registos. Os links Bloomberg servem para conferência manual.
+
+Para importar automaticamente estimativas Bloomberg ponto-no-tempo (antes dos relatórios) no Railway será necessário determinar o produto, a licença, a API autorizada, as permissões e os identificadores da empresa. Uma conta de leitura no site público pode não fornecer este acesso. Termos: https://professional.bloomberg.com/products/data/data-license/ e documentação da oferta: https://professional.bloomberg.com/products/data/enterprise-catalog/cofi/.
+
+**Controlo de risco:** as operações são exclusivamente fictícias, sem garantia de direção de mercado nem de perda máxima. Não mudar automaticamente a Finnhub para Bloomberg sem dados verificáveis.
