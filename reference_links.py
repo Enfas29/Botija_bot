@@ -28,6 +28,9 @@ def links_for_company(ticker, listing="", website=None, cik=None):
     terminal_code = f"{ticker} US Equity" if us_equity else ""
     links = {
         "bloomberg_market": "https://www.bloomberg.com/markets/stocks",
+        "bloomberg_news": "https://www.bloomberg.com/markets",
+        "bloomberg_news_rss_manual": "https://www.bloomberg.com/feeds/markets/news.rss",
+        "bloomberg_role": "CONSULTA_MANUAL_NAO_AUTOMATICA",
         "bloomberg_terminal_ee": (terminal_code + " EE") if terminal_code else "",
         "bloomberg_terminal_eeb": (terminal_code + " EEB") if terminal_code else "",
         "bloomberg_terminal_eeo": (terminal_code + " EEO") if terminal_code else "",
@@ -95,10 +98,13 @@ def telegram_links(ticker, listing, cache):
     if d.get("company_website"):
         result.append("Site da empresa: " + d["company_website"])
     result.extend([
-        "Bloomberg (estimativas preferidas para conferência): " + d["bloomberg_market"],
+        "Bloomberg (consulta manual de mercados e notícias): " + d["bloomberg_market"],
+        "Bloomberg Markets (notícias): " + d["bloomberg_news"],
+        "Bloomberg RSS (para ler manualmente): " + d["bloomberg_news_rss_manual"],
         ("Bloomberg Terminal (subscrição, EE/EEB/EEO): "
          + (d["bloomberg_terminal_ee"] or "confirmar bolsa e ticker")),
-        "Estado dos números Bloomberg no Botija: SEM_ACESSO_AUTOMATICO",
+        "Bloomberg: SEM_ACESSO_API | os valores automáticos continuam a vir da Finnhub",
+        "Não assumir que notícia Bloomberg ou RSS prova a hora de publicação do relatório",
         "Documentos SEC: " + d["sec"],
         "Analistas Yahoo (fonte alternativa): " + d["yahoo_analysts"],
         "Resultados Investing (pesquisa): " + d["investing_search"],
