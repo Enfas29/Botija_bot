@@ -539,7 +539,7 @@ def run_cycle(cache, paper=None):
         compared_report = report_with_prior_consensus(
             recent, reporting_symbol, prior_consensus)
         label, score, eps_pct, rev_pct, explanation = assess(
-            m, compared_report, opinions.get(m["ticker"]), min_volume)
+            m, compared_report, opinions.get(reporting_symbol), min_volume)
         if recent and compared_report is None:
             label = "SEM_ESTIMATIVA_ANTERIOR"
         if not reporting_symbol:
@@ -558,7 +558,16 @@ def run_cycle(cache, paper=None):
             "simbolo_financeiro": reporting_symbol,
             "id_confirmada_por": m.get("identity_basis"),
             "modo_paper_permitido": bool(m.get("paper_eligible")),
+            "resultado_paper": "",
         })
+        event_for_audit = recent or next_report
+        def audit(status):
+            rows[-1]["resultado_paper"] = status
+            if paper is not None and event_for_audit:
+                paper.record_opportunity(
+                    m["coin"], m["ticker"], m["company"], event_for_audit["date"],
+                    status, eps_pct, rev_pct,
+                )
         if next_report:
             key = f"resultados:{m['coin']}:{next_report['date']}"
             notify_once(cache, key,
@@ -567,13 +576,16 @@ def run_cycle(cache, paper=None):
                 "Confirmar dia/hora na empresa. Não indica direção de preço.\n"
                 + telegram_links(m["ticker"], m["listing"], cache))
         if label not in ("OBSERVAR_LONG", "OBSERVAR_SHORT"):
+            audit("AGENDADO" if not recent and next_report else label)
             continue
         try:
             book = l2book(m["coin"], max_spread)
         except RuntimeError as exc:
             LOG.warning("%s: livro não disponível (%s)", m["coin"], exc)
+            audit("LIVRO_API_INDISPONIVEL")
             continue
         if book is None:
+            audit("LIVRO_ANTIGO_OU_SEM_LIQUIDEZ")
             continue
         direction = "LONG" if label == "OBSERVAR_LONG" else "SHORT"
         entry = book["ask"] if direction == "LONG" else book["bid"]
@@ -605,16 +617,19 @@ def run_cycle(cache, paper=None):
         LOG.info("Hipótese de estudo: %s, pontuação %s, %s", m["coin"], score, direction)
         if paper is None:
             notify_once(cache, f"sinal:{m['coin']}:{recent['date']}:{label}", alert)
+            audit("ALERTA_SEM_CARTEIRA")
         else:
             if (today - date.fromisoformat(recent["date"])).days > int(
                     setting("PAPER_MAX_REPORT_AGE_DAYS", 2, 0, 7)):
                 LOG.info("Sem posição: relatório %s antigo para %s",
                          recent["date"], m["coin"])
+                audit("RESULTADO_JA_ANTIGO")
                 continue
             opened_id, reason = paper.try_open(
                 m["coin"], m["ticker"], m["company"], recent["date"], direction, book
             )
             if opened_id:
+                audit("PAPER_ABERTA")
                 LOG.info("Abertura virtual #%s em %s, %s", opened_id, m["coin"], direction)
                 paper.queue(
                     f"refs:{opened_id}",
@@ -624,13 +639,14 @@ def run_cycle(cache, paper=None):
                     "o preço da posição virtual vem exclusivamente do livro HIP-3."
                 )
             else:
+                audit("RECUSADA_" + str(reason).upper())
                 LOG.info("Sem posição virtual em %s: %s", m["coin"], reason)
     fields = [
         "observado_utc", "mercado", "empresa", "bolsa",
         "mark_somente_referencia", "volume_24h", "ultimo_relatorio",
         "proximos_resultados", "surpresa_eps_pct", "surpresa_receitas_pct",
         "score_exploratorio", "estado", "classe_ativo", "simbolo_financeiro",
-        "id_confirmada_por", "modo_paper_permitido",
+        "id_confirmada_por", "modo_paper_permitido", "resultado_paper",
     ]
     write_csv("alertas.csv", fields, rows)
     LOG.info("Ronda: %d mercados HIP-3, %d possíveis ações EUA, %d DEX sem resposta",
