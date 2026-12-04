@@ -36,6 +36,7 @@ CACHE = ROOT / "cache.json"
 API_HL = "https://api.hyperliquid.xyz/info"
 API_FINNHUB = "https://finnhub.io/api/v1"
 SYM = re.compile(r"^[A-Z][A-Z0-9.\-]{0,11}$")
+FINANCIAL_SYM = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,19}$")
 NASDAQ = {
     "NASDAQ": "https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt",
     "OUTRAS": "https://www.nasdaqtrader.com/dynamic/symdir/otherlisted.txt",
@@ -237,7 +238,7 @@ def earnings(cache, api_key):
                 continue
             ticker = str(row.get("symbol") or "").upper()
             day = str(row.get("date") or "")[:10]
-            if not SYM.fullmatch(ticker) or not day:
+            if not FINANCIAL_SYM.fullmatch(ticker) or not day:
                 continue
             grouped.setdefault(ticker, []).append({
                 "date": day, "hour": row.get("hour") or "não confirmada",
