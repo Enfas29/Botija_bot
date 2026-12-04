@@ -120,3 +120,41 @@ O Botija cria **`fontes_empresas.csv`** no volume `/data`, com as referências d
 **Atenção:** o contrato HIP-3 na Hyperliquid e a ação em bolsa não são a mesma coisa. O preço de entrada/saída da carteira fictícia é exclusivamente o bid/ask da Hyperliquid; o preço no TradingView/Yahoo/Investing não é substituto. Os links não alteram a decisão automática e não provam que um contrato representa exatamente a ação.
 
 Para a SEC funcionar automaticamente, é necessário configurar `SEC_USER_AGENT` no Railway com o nome do projeto e um email de contacto válido do responsável. Esta informação não está configurada por defeito, e por isso a leitura SEC pode permanecer desativada.
+
+
+## V0.4 — comparação de resultados e alvo de ±3% no paper trading
+
+**Esta versão não utiliza dinheiro verdadeiro.** A estratégia é uma hipótese de investigação a validar com histórico suficiente e dados publicados antes das operações, não uma regra de lucro garantido.
+
+### Como interpreta os resultados
+
+1. **Antes da publicação:** guarda as estimativas da Finnhub para EPS (lucro por ação) e receitas **em data anterior ao dia anunciado**. Não inventa estimativas históricas se o robô não as tiver guardado.
+2. **Depois da publicação:** calcula as diferenças e as surpresas percentuais: `(real - esperado) / abs(esperado) * 100`. Exige EPS **e** receitas acima das estimativas por mais de 1% para uma hipótese LONG, ou ambos abaixo em mais de 1% para uma hipótese SHORT. Divergências, valores em falta ou estimativas não guardadas bloqueiam uma nova operação virtual.
+3. **Confirmação:** identifica a data e os links para consultar os documentos oficiais, analistas e gráficos. A comparação ainda usa a Finnhub, **não verifica automaticamente o texto integral da apresentação original** e não avalia o *guidance* futuro. Uma publicação acima das estimativas pode provocar queda na cotação, e o inverso também acontece.
+
+Para entradas fictícias, só aceita anúncios dos últimos **2 dias** por defeito, bid/ask da Hyperliquid e os filtros de liquidez existentes. O livro de ordens pode já ter incorporado a notícia; não é uma estratégia de lucro garantido.
+
+### Objetivo simulado: +3% ou -3% do capital usado como margem
+
+- Alavancagem de referência `1x`; objetivos de retorno líquido estimado `+3% / -3%` **sobre a margem de cada posição**, com comissão estimada à entrada/saída.
+- Com 1.000 USDC fictícios na conta, a posição pode ser muito menor; uma perda de 3% sobre a posição não equivale a uma perda de 3% do saldo total.
+- Máximo teórico de risco do saldo por posição `RISK_PCT=0.5`, com reserva de 30% e até 4 posições simultâneas.
+- Verificação de preços das posições abertas aproximadamente de **30 em 30 segundos**, enquanto as análises financeiras continuam com intervalo de 15 minutos.
+- **O stop não garante -3% como perda máxima.** A simulação fecha ao preço observável depois de detetar o movimento, pelo que pode perder mais por diferenças no preço, liquidez, comissões, volatilidade e falha da ligação; funding não está incluído.
+- Posições virtuais já existentes guardam o seu stop/take original. As alterações aplicam-se a posições novas.
+
+Definições de Railway:
+
+```dotenv
+PAPER_ENABLED=1
+PAPER_BALANCE_USDC=1000
+LEVERAGE_EXAMPLE=1
+STOP_PCT=3
+TAKE_PCT=3
+RISK_PCT=0.5
+PAPER_POLL_SECONDS=30
+PAPER_MAX_REPORT_AGE_DAYS=2
+SCAN_INTERVAL_MIN=15
+```
+
+Quando for fornecido o site dos analistas, verificar primeiro se disponibiliza API ou dados históricos autorizados, com hora da estimativa. Não confundir estimativas EPS/receitas com simples recomendações Buy/Sell ou preços-alvo.
