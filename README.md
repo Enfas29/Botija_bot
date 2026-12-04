@@ -175,3 +175,44 @@ Para importar automaticamente estimativas Bloomberg ponto-no-tempo (antes dos re
 O modo fictício cria automaticamente um relatório no Telegram depois de cada **10 posições fechadas**, sem contar as ainda abertas. Mostra vitórias, derrotas, neutras, taxa de acerto, P&L líquido do lote em USDC, média por posição, taxas estimadas, lucro/prejuízo realizado acumulado e saldo disponível. A notificação é persistida em SQLite e não é duplicada depois de reiniciar o serviço. Não transforma a soma de percentagens das posições na rentabilidade global da carteira.
 
 A **Bloomberg gratuita** permanece apenas como referência manual: não fornece ao Botija uma ligação de estimativas Bloomberg autorizada. A estratégia automatizada depende do acesso da chave Finnhub às estimativas EPS/receitas e dos dados reais que a API disponibilizar; em caso de ausência de dados, não abre posições novas. Para a SEC, configurar `SEC_USER_AGENT` com nome do robô e um endereço de contacto válido do responsável. É essencial validar que as estimativas e resultados têm a mesma definição contabilística e que a publicação oficial ocorreu antes de considerar qualquer operação.
+
+
+## V0.7 — cobertura automática de empresas HIP-3 e auditoria de todas as oportunidades
+
+**Sem ordens reais: só pesquisa, alertas e paper trading.** A descoberta dos contratos é dinâmica e consulta todas as DEX HIP-3 que responderem à API pública da Hyperliquid. O mesmo ticker pode existir em várias DEX, por isso o bot acompanha os contratos separadamente, mas não abre duas posições fictícias baseadas no mesmo relatório financeiro da mesma empresa.
+
+### Identificação de ativos
+
+- `mercados_hip3.csv` lista os contratos descobertos da Hyperliquid em cada ronda.
+- `cobertura_hip3.csv` classifica cada um como **ação EUA**, **ação internacional**, **índice/ETF/matéria-prima/FX**, **especial/pré-IPO** ou **não identificado**, e mostra a justificação e a possibilidade de operações em papel. Mercados desconhecidos não são descartados do inventário.
+- Empresas dos EUA: reconhecimento pelo diretório de símbolos Nasdaq Trader (ticker e classe de instrumento). Esta correspondência não garante equivalência económica do perp à ação.
+- Empresas internacionais: catálogo de referências, com mapeamentos locais **sujeitos a validação pelo nome e ticker devolvidos pela Finnhub**. Sem correspondência, ficam sob observação mas **sem operações fictícias baseadas em estimativas associadas por palpite**.
+- As ações de empresas privadas/pré-IPO, os ETF, índices, câmbios e matérias-primas não entram na estratégia de comparações EPS/receitas de empresas cotadas.
+
+### Calendário e oportunidades
+
+- O calendário Finnhub tenta incluir os mercados internacionais e usa o calendário EUA quando o primeiro não é autorizado/disponível. Atualização pretendida a cada **15 minutos** (conforme API e plano).
+- Guarda previsões de EPS e receitas **antes do dia previsto para o anúncio**. Se não existir estimativa ponto-no-tempo, não há nova operação. Compara os resultados efetivos que a Finnhub disponibiliza; a comparação **ainda não reconcilia integralmente os números com o texto do comunicado oficial**. A SEC só é consultada com `SEC_USER_AGENT` válido e nem todos os sites têm RSS.
+- Compara o EPS e as receitas, procura surpresas na mesma direção e verifica o livro de ordens atual da Hyperliquid. Uma reação de mercado contrária ao resultado continua a ser possível.
+- O ficheiro `alertas.csv` guarda o último estado de cada empresa coberta. A tabela SQLite `paper_opportunities` guarda a primeira observação e o motivo atual de entrada/rejeição de cada evento. Os dados ficam no volume `/data`.
+- O ficheiro `estado_botija.json` apresenta total de contratos, empresas reconhecidas, internacionais validadas, contratos sem identificação, DEX com erros, eventos previstos hoje e nos próximos sete dias, e estados dos sinais.
+- O Telegram envia resumos diários e um relatório após cada grupo de 10 operações fictícias fechadas. A velocidade de consulta e cobertura dependem dos fornecedores; não garante detetar cada notícia instantaneamente.
+- Se várias DEX tiverem o mesmo ticker/resultado, a simulação tenta primeiro o contrato com maior volume observado e segue para outro se falhar algum filtro, sem duplicar o mesmo evento.
+
+### Opções
+
+```dotenv
+FINNHUB_INTERNATIONAL=1
+EARNINGS_CACHE_MIN=15
+OFFICIAL_PER_CYCLE=12
+SCAN_INTERVAL_MIN=15
+PAPER_ENABLED=1
+PAPER_POLL_SECONDS=30
+LEVERAGE_EXAMPLE=1
+STOP_PCT=3
+TAKE_PCT=3
+RISK_PCT=0.5
+PAPER_MAX_OPEN=4
+```
+
+As notificações e a simulação dependem de a API Finnhub devolver resultados comparáveis. **Não existe garantia de qualquer número mínimo de oportunidades, rentabilidade, nem perda máxima de 3%.** A execução real da estratégia não foi ativada e não é objetivo desta fase.
