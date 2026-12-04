@@ -169,3 +169,9 @@ A fonte identificada pelo utilizador é a **Bloomberg**. O catálogo `fontes_emp
 Para importar automaticamente estimativas Bloomberg ponto-no-tempo (antes dos relatórios) no Railway será necessário determinar o produto, a licença, a API autorizada, as permissões e os identificadores da empresa. Uma conta de leitura no site público pode não fornecer este acesso. Termos: https://professional.bloomberg.com/products/data/data-license/ e documentação da oferta: https://professional.bloomberg.com/products/data/enterprise-catalog/cofi/.
 
 **Controlo de risco:** as operações são exclusivamente fictícias, sem garantia de direção de mercado nem de perda máxima. Não mudar automaticamente a Finnhub para Bloomberg sem dados verificáveis.
+
+## V0.6 — avaliação dos resultados de cada 10 posições
+
+O modo fictício cria automaticamente um relatório no Telegram depois de cada **10 posições fechadas**, sem contar as ainda abertas. Mostra vitórias, derrotas, neutras, taxa de acerto, P&L líquido do lote em USDC, média por posição, taxas estimadas, lucro/prejuízo realizado acumulado e saldo disponível. A notificação é persistida em SQLite e não é duplicada depois de reiniciar o serviço. Não transforma a soma de percentagens das posições na rentabilidade global da carteira.
+
+A **Bloomberg gratuita** permanece apenas como referência manual: não fornece ao Botija uma ligação de estimativas Bloomberg autorizada. A estratégia automatizada depende do acesso da chave Finnhub às estimativas EPS/receitas e dos dados reais que a API disponibilizar; em caso de ausência de dados, não abre posições novas. Para a SEC, configurar `SEC_USER_AGENT` com nome do robô e um endereço de contacto válido do responsável. É essencial validar que as estimativas e resultados têm a mesma definição contabilística e que a publicação oficial ocorreu antes de considerar qualquer operação.
