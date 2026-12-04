@@ -216,3 +216,26 @@ PAPER_MAX_OPEN=4
 ```
 
 As notificações e a simulação dependem de a API Finnhub devolver resultados comparáveis. **Não existe garantia de qualquer número mínimo de oportunidades, rentabilidade, nem perda máxima de 3%.** A execução real da estratégia não foi ativada e não é objetivo desta fase.
+
+
+## V0.8 — calendário por empresa, janelas BMO/AMC e vigilância da publicação
+
+O caso da AMD em 3 de novembro de 2026 é **um exemplo**, não o horário dos outros títulos. Cada empresa tem o seu dia, período de publicação (antes da abertura / depois do fecho / durante a sessão), hora efetiva de comunicado e, separadamente, hora da conferência. O horário exato deve ser confirmado junto do emissor e é diferente da hora da conferência.
+
+- Para cada empresa reconhecida no calendário da Finnhub, o alerta de resultados futuros mostra a **janela indicativa e o código de sessão**, nunca uma hora de publicação inventada.
+- **Empresas cotadas nos EUA**: se o calendário indicar `bmo` (antes da abertura), `amc` (depois do fecho) ou `dmh` (durante a sessão), converte e verifica as janelas em `America/New_York`, considerando mudança de hora legal. Indicativos: BMO 05:00–09:30, AMC 16:00–20:30, DMH 09:30–16:00, sempre horário de Nova Iorque; **não significam que a empresa publique a uma dessas horas específicas**.
+- Durante a janela, a verificação de novos resultados na Finnhub acelera por defeito para **120 segundos**, apenas quando há uma empresa americana que o Botija reconheceu na Hyperliquid e que está prevista para divulgar naquele dia. Fora dessas janelas, a ronda completa continua de 15 em 15 minutos. Uma resposta com valores reais novos desencadeia imediatamente uma nova análise dos contratos.
+- `first_observed_results` na cache guarda a **primeira hora em que o Botija recebeu EPS e receitas reais da Finnhub**, em UTC. **Não prova** a hora em que a empresa publicou o comunicado e pode ocorrer vários minutos depois. O Telegram distingue essa hora da hora oficial.
+- Para empresas internacionais, a bolsa e o fuso de publicação exigem confirmação; não aplicamos erradamente as janelas horárias de Nova Iorque. Continuam sob observação no ciclo normal.
+- **A conferência de resultados e o guidance não são interpretados automaticamente por esta versão.** O monitor de fontes oficiais deteta alguns comunicados/feeds quando disponíveis, mas não permite prometer identificação em segundos.
+- A regra de observar 15–30 minutos depois da próxima abertura **aplica-se às ações em bolsa**; o contrato perpétuo HIP-3 pode negociar num horário diferente. A estratégia de 5–10 minutos precisa de uma fonte de anúncios em tempo real com carimbo da publicação comprovado, preços minuto-a-minuto, teste de atrasos de API, spreads, taxas e funding; nada disso está garantido pelo calendário gratuito.
+
+Configuração:
+
+```dotenv
+EARNINGS_FAST_POLL_SECONDS=120
+SCAN_INTERVAL_MIN=15
+PAPER_POLL_SECONDS=30
+```
+
+Não se prometem resultados na primeira janela de 5–10 minutos nem lucro. Todas as entradas são fictícias.
