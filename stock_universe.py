@@ -30,6 +30,16 @@ INTERNATIONAL_COMPANIES = {
     "KSTR": "",  # ETF, prevalece NON_EQUITY
 }
 
+# Símbolos de bolsa de referência documentados para verificar através
+# do perfil Finnhub; se o perfil não corresponder, não os usamos em sinais.
+# São candidatos a validar, não declarações de cobertura da API Finnhub.
+INTERNATIONAL_REPORTING_CANDIDATES = {
+    "SMSN": "005930.KS", "SKHX": "000660.KS", "SKHY": "000660.KS",
+    "SOFTBANK": "9984.T", "HYUNDAI": "005380.KS",
+    "KIOXIA": "285A.T", "IBIDEN": "4062.T",
+    "TENCENT": "0700.HK", "RELIANCE": "RELIANCE.NS",
+}
+
 # Não confundir o nome de um contrato com uma ação ordinária de uma empresa.
 # Estes símbolos podem representar índices, ETFs, matérias-primas ou FX.
 NON_EQUITY = {
@@ -88,6 +98,10 @@ def classify_hip3_markets(markets, us_stock_directory):
             # Até validar o identificador de bolsa local e a cobertura
             # Finnhub, não associar resultados de outro ticker por suposição.
             "earnings_symbol": ticker if kind == "ACAO_EUA" else "",
+            "reporting_candidate": (
+                INTERNATIONAL_REPORTING_CANDIDATES.get(ticker, "")
+                if kind == "ACAO_INTERNACIONAL" else ""
+            ),
         })
     return markets
 
@@ -123,6 +137,7 @@ def coverage_rows(markets, observed_at):
             "bolsa": m.get("listing", ""),
             "criterio_identidade": m.get("identity_basis", ""),
             "estimativas_finnhub": m.get("earnings_symbol", ""),
+            "candidato_simbolo_bolsa": m.get("reporting_candidate", ""),
             "simulacao_permitida": "SIM" if m.get("paper_eligible") else "NAO",
             "volume_24h_em_colateral": m.get("volume24", 0),
             "colateral_usdc": "SIM" if m.get("usdc") else "NAO",
