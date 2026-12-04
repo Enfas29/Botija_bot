@@ -38,6 +38,44 @@ class FullSystemIntegrationTests(unittest.TestCase):
         self.wallet.close()
         self.temp.cleanup()
 
+    def test_fast_check_detects_new_results_only_once(self):
+        day = "2026-11-03"
+        cache = {
+            "earnings": {
+                "at": "2026-11-03T20:50:00+00:00",
+                "events": {"AMD": [
+                    {"date": day, "hour": "amc",
+                     "eps_actual": None, "rev_actual": None}
+                ]}
+            },
+            "us_watch_symbols": ["AMD"]
+        }
+        def update_calendar(target, key, force_refresh=False):
+            self.assertTrue(force_refresh)
+            target["earnings"] = {
+                "at": "2026-11-03T21:17:00+00:00",
+                "events": {"AMD": [
+                    {"date": day, "hour": "amc",
+                     "eps_actual": 1.0, "rev_actual": 100.0}
+                ]}
+            }
+            return target["earnings"]["events"]
+        with (
+            patch.object(monitor, "watch_window", return_value=True),
+            patch.object(monitor, "earnings", side_effect=update_calendar),
+            patch.object(monitor, "run_cycle", return_value=None) as cycle,
+            patch.object(monitor, "save_cache", return_value=None),
+            patch.object(monitor, "now", return_value=datetime(
+                2026, 11, 3, 21, 17, tzinfo=timezone.utc)),
+            patch.dict("os.environ", {"FINNHUB_API_KEY": "fictional-test-key"}, clear=False),
+        ):
+            self.assertTrue(monitor.poll_fast_earnings(cache, self.wallet))
+            self.assertFalse(monitor.poll_fast_earnings(cache, self.wallet))
+        cycle.assert_called_once()
+        found = cache["first_observed_results"]["AMD:2026-11-03"]
+        self.assertEqual(found["first_seen_utc"], "2026-11-03T21:17:00+00:00")
+        self.assertFalse(found["actual_publication_timestamp_verified"])
+
     def test_calendar_keeps_numeric_international_symbols(self):
         value = {"earningsCalendar": [{
             "date": self.today,
