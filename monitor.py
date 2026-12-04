@@ -20,6 +20,7 @@ import requests
 from dotenv import load_dotenv
 
 from paper_wallet import PaperWallet
+from earnings_clock import scheduled_label, watch_window, record_first_observation
 from official_sources import monitor_companies
 from reference_links import research_rows, telegram_links
 from stock_universe import (
@@ -199,11 +200,14 @@ def symbols(cache):
     return {}
 
 
-def earnings(cache, api_key):
-    """O calendário é dependente do plano Finnhub; sem acesso não inventa eventos."""
+def earnings(cache, api_key, force_refresh=False):
+    """O calendário é dependente do plano Finnhub; sem acesso não inventa eventos.
+
+    force_refresh é usado só na vigilância dos períodos BMO/AMC/DMH.
+    """
     saved = cache.get("earnings", {})
     last = timestamp(saved.get("at"))
-    if last and now() - last < timedelta(
+    if not force_refresh and last and now() - last < timedelta(
             minutes=setting("EARNINGS_CACHE_MIN", 15, 5, 120)):
         return saved.get("events", {})
     if not api_key:
@@ -505,8 +509,31 @@ def run_cycle(cache, paper=None):
     if detailed:
         write_csv("cobertura_hip3.csv", list(detailed[0]), detailed)
     matching = [m for m in markets if m["company"]]
+    domestic = sorted({
+        m["earnings_symbol"] for m in matching
+        if m.get("asset_class") == "ACAO_EUA" and m.get("earnings_symbol")
+    })
+    cache["us_watch_symbols"] = domestic
     calendar = earnings(cache, finnhub_key)
     prior_consensus = snapshot_consensus_before_release(cache, calendar, scan_time.date())
+    discovered_results = record_first_observation(
+        cache, calendar, domestic, scan_time
+    )
+    for event in discovered_results:
+        message = (
+            f"🕒 BOTIJA | RESULTADOS DETETADOS\n"
+            f"Empresa: {event['ticker']} | Dia: {event['date']}\n"
+            f"Primeira observação na API Finnhub (UTC): "
+            f"{event['first_seen_utc']}\n"
+            "Isto NÃO prova a hora de publicação do comunicado. "
+            "Confirmar EPS, receitas e previsões futuras na fonte oficial.\n"
+            "Nenhuma decisão de LONG/SHORT é garantida."
+        )
+        key = f"actual-observado:{event['ticker']}:{event['date']}"
+        if paper is None:
+            notify_once(cache, key, message)
+        else:
+            paper.queue(key, message)
     try:
         official = monitor_companies(
             matching, cache, finnhub_key,
@@ -574,7 +601,8 @@ def run_cycle(cache, paper=None):
             notify_once(cache, key,
                 f"📅 BOTIJA | Resultados próximos\n{m['company']} ({m['ticker']})\n"
                 f"Contrato: {m['coin']}\nData prevista: {next_report['date']}\n"
-                "Confirmar dia/hora na empresa. Não indica direção de preço.\n"
+                + scheduled_label(next_report, m["listing"]) + "\n"
+                "Confirmar hora exata no site da empresa. Não indica direção de preço.\n"
                 + telegram_links(m["ticker"], m["listing"], cache))
         if label not in ("OBSERVAR_LONG", "OBSERVAR_SHORT"):
             audit("AGENDADO" if not recent and next_report else label)
@@ -601,7 +629,11 @@ def run_cycle(cache, paper=None):
         alert = (
             f"🔎 BOTIJA | HIP-3 | HIPÓTESE DE ESTUDO {direction}\n"
             f"Empresa: {m['company']} ({m['ticker']})\nContrato: {m['coin']}\n"
-            f"Relatório: {recent['date']}\nPontuação: {score}, analistas: {explanation}\n"
+            f"Relatório: {recent['date']}\n"
+            f"Primeiro resultado visto via Finnhub: "
+            f"{cache.get('first_observed_results', {}).get(reporting_symbol + ':' + recent['date'], {}).get('first_seen_utc', 'não apurado')} UTC\n"
+            f"Hora oficial da publicação: não verificada automaticamente\n"
+            f"Pontuação: {score}, analistas: {explanation}\n"
             f"Surpresa EPS: {eps_pct if eps_pct is not None else 'sem dados'}%\n"
             f"Surpresa receitas: {rev_pct if rev_pct is not None else 'sem dados'}%\n"
             f"Estimativas guardadas: {compared_report['consensus_captured_at']}\n"
@@ -678,6 +710,9 @@ def run_cycle(cache, paper=None):
         "earnings_today": len(events_today),
         "earnings_next_7d": len(events_in_7d),
         "known_financial_symbols": len(reporting_symbols),
+        "tracked_us_earnings_symbols": len(domestic),
+        "us_earnings_window_active": watch_window(calendar, domestic, scan_time),
+        "first_observed_results_count": len(cache.get("first_observed_results", {})),
         "signal_statuses": statuses,
     }
     dest = ROOT / "estado_botija.json"
