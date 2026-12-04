@@ -527,7 +527,9 @@ def run_cycle(cache, paper=None):
             f"{event['first_seen_utc']}\n"
             "Isto NÃO prova a hora de publicação do comunicado. "
             "Confirmar EPS, receitas e previsões futuras na fonte oficial.\n"
-            "Nenhuma decisão de LONG/SHORT é garantida."
+            "Nenhuma decisão de LONG/SHORT é garantida.\n"
+            "Bloomberg (leitura manual): https://www.bloomberg.com/markets/stocks\n"
+            "Dados automáticos: Finnhub. NÃO há ligação à API Bloomberg."
         )
         key = f"actual-observado:{event['ticker']}:{event['date']}"
         if paper is None:
@@ -587,6 +589,9 @@ def run_cycle(cache, paper=None):
             "id_confirmada_por": m.get("identity_basis"),
             "modo_paper_permitido": bool(m.get("paper_eligible")),
             "resultado_paper": "",
+            "fonte_estimativas_automaticas": "Finnhub",
+            "fonte_preferida_para_conferencia": "Bloomberg.com (manual)",
+            "bloomberg_api_conectada": False,
         })
         event_for_audit = recent or next_report
         def audit(status):
@@ -680,6 +685,8 @@ def run_cycle(cache, paper=None):
         "proximos_resultados", "surpresa_eps_pct", "surpresa_receitas_pct",
         "score_exploratorio", "estado", "classe_ativo", "simbolo_financeiro",
         "id_confirmada_por", "modo_paper_permitido", "resultado_paper",
+        "fonte_estimativas_automaticas", "fonte_preferida_para_conferencia",
+        "bloomberg_api_conectada",
     ]
     write_csv("alertas.csv", fields, rows)
     statuses = {}
@@ -710,6 +717,9 @@ def run_cycle(cache, paper=None):
         "earnings_today": len(events_today),
         "earnings_next_7d": len(events_in_7d),
         "known_financial_symbols": len(reporting_symbols),
+        "automated_estimates_provider": "Finnhub",
+        "manual_research_provider": "Bloomberg.com",
+        "bloomberg_api_connected": False,
         "tracked_us_earnings_symbols": len(domestic),
         "us_earnings_window_active": watch_window(calendar, domestic, scan_time),
         "first_observed_results_count": len(cache.get("first_observed_results", {})),
@@ -742,6 +752,8 @@ def run_cycle(cache, paper=None):
             f"Resultados de empresas monitorizadas hoje: {len(events_today)}\n"
             f"Resultados previstos próximos 7 dias: {len(events_in_7d)}\n"
             f"Fonte do calendário: {diagnostic['finnhub_calendar_coverage']}\n"
+            "Bloomberg: consulta manual | API não ligada\n"
+            "Estimativas automáticas: Finnhub (se disponíveis)\n"
             "Limites: contratos desconhecidos e dados sem estimativa prévia não geram ordens.\n"
         )
         if paper is not None:
@@ -797,7 +809,9 @@ def poll_fast_earnings(cache, paper=None):
             f"Empresa: {event['ticker']} | Data: {event['date']}\n"
             f"Primeira observação UTC: {event['first_seen_utc']}\n"
             "A fonte de dados é Finnhub; esta não é necessariamente a "
-            "hora oficial da publicação. Conferir o comunicado original."
+            "hora oficial da publicação. Conferir o comunicado original.\n"
+            "Bloomberg (revisão manual): https://www.bloomberg.com/markets/stocks\n"
+            "API Bloomberg: não ligada."
         )
         key = f"actual-observado:{event['ticker']}:{event['date']}"
         if paper is None:
