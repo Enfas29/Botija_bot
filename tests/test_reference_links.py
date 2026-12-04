@@ -10,6 +10,8 @@ class ReferenceLinksTests(unittest.TestCase):
         self.assertEqual('NVDA US Equity EE', r['bloomberg_terminal_ee'])
         self.assertEqual('NVDA US Equity EEB', r['bloomberg_terminal_eeb'])
         self.assertEqual('NAO_LIGADO_API', r['bloomberg_consensus_status'])
+        self.assertEqual('CONSULTA_MANUAL_NAO_AUTOMATICA', r['bloomberg_role'])
+        self.assertIn('markets/news.rss', r['bloomberg_news_rss_manual'])
         self.assertIn('NASDAQ%3ANVDA', r['tradingview_chart'])
         self.assertEqual('https://www.nvidia.com', r['company_website'])
     def test_no_cik_no_guess(self):
