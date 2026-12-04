@@ -239,3 +239,14 @@ PAPER_POLL_SECONDS=30
 ```
 
 Não se prometem resultados na primeira janela de 5–10 minutos nem lucro. Todas as entradas são fictícias.
+
+
+## V0.9 — Bloomberg gratuita: consulta manual prioritária (sem API)
+
+A fonte de pesquisa financeira preferida é **Bloomberg.com**, exclusivamente para consulta humana de notícias, opiniões e informação que esteja disponível ao utilizador. Os alertas, o ficheiro `fontes_empresas.csv`, o ficheiro `alertas.csv` e `estado_botija.json` identificam expressamente a Bloomberg como referência **manual**, e a Finnhub como fonte de estimativas **automáticas**. O Botija **não afirma ter dados Bloomberg** quando os números provêm da Finnhub.
+
+A versão gratuita da Bloomberg **não oferece à conta atual uma API de consenso/earnings com carimbo da publicação e latência garantida**. Os termos de Bloomberg.com proíbem bots/scraping automatizados sem consentimento prévio: https://www.bloomberg.com/notices/tos. Por isso, o bot **não faz scraping da Bloomberg**, nem interpreta notícias/RSS da Bloomberg como estimativas EPS/receitas ou carimbo oficial do comunicado. Os links de Bloomberg Markets e RSS são apenas para leitura do utilizador.
+
+Para uma integração automática Bloomberg no futuro, é necessário contratar e validar direitos de acesso e utilização do produto adequado (como Data License/serviço de notícias autorizado), cobertura de empresas e requisitos de atualização/latência: https://professional.bloomberg.com/products/data/data-license/. Alguns dados Bloomberg Financials & Estimates Point-in-Time têm atualização diária, por isso uma licença não garante por si só sinais nos primeiros 5–10 minutos.
+
+**A decisão existente do paper trading não muda:** usa as estimativas da Finnhub congeladas antes da data de publicação e dados reais que a API reporta, sujeitos a filtros. A hora de deteção da Finnhub **não** é assumida como hora do comunicado. Não se executam ordens reais.
