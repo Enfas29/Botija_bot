@@ -9,6 +9,7 @@ import csv
 import io
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -235,6 +236,69 @@ def earnings(cache, api_key):
         return {}
 
 
+def snapshot_consensus_before_release(cache, calendar, today):
+    """Guarda estimativas antes do dia do anúncio, evitando hindsight.
+
+    As previsões são só uma aproximação da fonte Finnhub. Não substituem
+    o histórico autenticado do futuro site de analistas.
+    """
+    stored = cache.setdefault("pre_release_estimates", {})
+    for ticker, reports in calendar.items():
+        for report in reports:
+            if not isinstance(report, dict):
+                continue
+            try:
+                announcement = date.fromisoformat(report["date"])
+                eps = float(report.get("eps_est"))
+                revenue = float(report.get("rev_est"))
+                if not (math.isfinite(eps) and math.isfinite(revenue)):
+                    continue
+                if eps == 0 or revenue == 0:
+                    continue
+            except (ValueError, KeyError, TypeError, OverflowError):
+                continue
+            if (announcement > today
+                    and report.get("eps_actual") is None
+                    and report.get("rev_actual") is None):
+                key = f"{ticker}:{announcement.isoformat()}"
+                stored.setdefault(key, {
+                    "eps_est": eps, "rev_est": revenue,
+                    "captured_at": now().isoformat(),
+                    "source": "finnhub",
+                })
+    # Retenção suficiente para auditoria de vários ciclos trimestrais.
+    for key in list(stored):
+        try:
+            event_day = date.fromisoformat(key.rsplit(":", 1)[-1])
+        except ValueError:
+            del stored[key]
+            continue
+        if (today - event_day).days > 365:
+            del stored[key]
+    return stored
+
+
+def report_with_prior_consensus(report, ticker, stored):
+    """Só compara se as duas estimativas foram guardadas antes do dia."""
+    if report is None:
+        return None
+    key = f"{ticker}:{report.get('date', '')}"
+    previous = stored.get(key)
+    if not isinstance(previous, dict):
+        return None
+    stamp = timestamp(previous.get("captured_at"))
+    try:
+        event_day = date.fromisoformat(report["date"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    if stamp is None or stamp.date() >= event_day:
+        return None
+    return {
+        **report, "eps_est": previous["eps_est"], "rev_est": previous["rev_est"],
+        "consensus_captured_at": previous["captured_at"],
+    }
+
+
 def relevant_dates(items, today):
     recent = future = None
     for row in items:
@@ -276,8 +340,11 @@ def analysts(cache, api_key, ticker):
 def surprise(actual, estimate):
     if actual is None or estimate is None:
         return 0, None
-    actual, estimate = number(actual), number(estimate)
-    if abs(estimate) < 1e-8:
+    try:
+        actual, estimate = float(actual), float(estimate)
+    except (TypeError, ValueError, OverflowError):
+        return 0, None
+    if not math.isfinite(actual) or not math.isfinite(estimate) or abs(estimate) < 1e-8:
         return 0, None
     percentage = (actual - estimate) / abs(estimate) * 100
     return (1 if percentage > 1 else -1 if percentage < -1 else 0), percentage
@@ -307,17 +374,19 @@ def assess(market, report, recommendation, min_volume):
         return "SEM_RELATORIO", 0, None, None, explanation
     eps_score, eps_pct = surprise(report.get("eps_actual"), report.get("eps_est"))
     rev_score, rev_pct = surprise(report.get("rev_actual"), report.get("rev_est"))
-    score = rating + eps_score + rev_score
-    if eps_pct is None and rev_pct is None:
+    # A recomendação BUY/SELL não é uma estimativa de faturação ou EPS.
+    # Não altera o lado da posição: exigem-se DUAS surpresas concordantes.
+    score = eps_score + rev_score
+    if eps_pct is None or rev_pct is None:
         label = "SEM_COMPARACAO"
     elif market["volume24"] < min_volume or market["mark"] <= 0 or not market["usdc"]:
         label = "RISCO_LIQUIDEZ_OU_COLATERAL"
-    elif score >= 2:
+    elif eps_score == 1 and rev_score == 1:
         label = "OBSERVAR_LONG"
-    elif score <= -2:
+    elif eps_score == -1 and rev_score == -1:
         label = "OBSERVAR_SHORT"
     else:
-        label = "INDEFINIDO"
+        label = "DADOS_MISTOS_OU_EM_LINHA"
     return label, score, eps_pct, rev_pct, explanation
 
 
@@ -403,6 +472,7 @@ def run_cycle(cache, paper=None):
     matching = [m for m in markets if m["company"]]
     finnhub_key = os.getenv("FINNHUB_API_KEY", "").strip()
     calendar = earnings(cache, finnhub_key)
+    prior_consensus = snapshot_consensus_before_release(cache, calendar, scan_time.date())
     try:
         official = monitor_companies(
             matching, cache, finnhub_key,
@@ -427,8 +497,12 @@ def run_cycle(cache, paper=None):
     max_spread = setting("MAX_SPREAD_PCT", .3, .01, 2)
     for m in sorted(matching, key=lambda x: x["volume24"], reverse=True):
         recent, next_report = relevant_dates(calendar.get(m["ticker"], []), today)
+        compared_report = report_with_prior_consensus(
+            recent, m["ticker"], prior_consensus)
         label, score, eps_pct, rev_pct, explanation = assess(
-            m, recent, opinions.get(m["ticker"]), min_volume)
+            m, compared_report, opinions.get(m["ticker"]), min_volume)
+        if recent and compared_report is None:
+            label = "SEM_ESTIMATIVA_ANTERIOR"
         rows.append({
             "observado_utc": scan_time.isoformat(), "mercado": m["coin"],
             "empresa": m["company"], "bolsa": m["listing"],
@@ -458,10 +532,10 @@ def run_cycle(cache, paper=None):
         entry = book["ask"] if direction == "LONG" else book["bid"]
         risk = risk_example(
             entry, direction, setting("PAPER_BALANCE_USDC", 1000, 10, 1_000_000),
-            setting("LEVERAGE_EXAMPLE", 2, 1, 3),
+            setting("LEVERAGE_EXAMPLE", 1, 1, 3),
             setting("RISK_PCT", .5, .1, 1),
-            setting("STOP_PCT", 2, .5, 5),
-            setting("TAKE_PCT", 4, 1, 15),
+            setting("STOP_PCT", 3, .5, 5),
+            setting("TAKE_PCT", 3, 1, 15),
             setting("MAX_MARGIN_PCT", 10, 1, 20),
         )
         alert = (
@@ -470,6 +544,8 @@ def run_cycle(cache, paper=None):
             f"Relatório: {recent['date']}\nPontuação: {score}, analistas: {explanation}\n"
             f"Surpresa EPS: {eps_pct if eps_pct is not None else 'sem dados'}%\n"
             f"Surpresa receitas: {rev_pct if rev_pct is not None else 'sem dados'}%\n"
+            f"Estimativas guardadas: {compared_report['consensus_captured_at']}\n"
+            "Dados provisórios: Finnhub; confirmar EPS, receitas e guidance no comunicado original.\n"
             f"Bid {book['bid']:.6g} | Ask {book['ask']:.6g} | Spread {book['spread']:.3f}%\n"
             f"Livro observado em UTC: {book['at']}\n"
             f"Exemplo TEÓRICO: entrada {entry:.6g}, SL {risk['stop']:.6g}, TP {risk['take']:.6g}\n"
@@ -483,6 +559,11 @@ def run_cycle(cache, paper=None):
         if paper is None:
             notify_once(cache, f"sinal:{m['coin']}:{recent['date']}:{label}", alert)
         else:
+            if (today - date.fromisoformat(recent["date"])).days > int(
+                    setting("PAPER_MAX_REPORT_AGE_DAYS", 2, 0, 7)):
+                LOG.info("Sem posição: relatório %s antigo para %s",
+                         recent["date"], m["coin"])
+                continue
             opened_id, reason = paper.try_open(
                 m["coin"], m["ticker"], m["company"], recent["date"], direction, book
             )
