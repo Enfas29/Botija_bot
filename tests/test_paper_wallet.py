@@ -54,6 +54,15 @@ class PaperWalletTests(unittest.TestCase):
         self.assertGreater(events[0][2], 0)
         self.assertEqual(self.wallet.snapshot()["open"], 0)
 
+    def test_same_company_two_dexes_not_two_trades(self):
+        self.assertEqual(self.wallet.try_open(
+            "xyz:NVDA", "NVDA", "NVIDIA", "2026-12-01", "LONG", self.quote
+        )[1], "aberta")
+        self.assertEqual(self.wallet.try_open(
+            "mkts:NVDA", "NVDA", "NVIDIA", "2026-12-01", "LONG", self.quote
+        )[1], "evento_ja_experimentado")
+        self.assertEqual(self.wallet.snapshot()["open"], 1)
+
     def test_outbox_persists(self):
         self.wallet.queue("test", "mensagem fictícia")
         self.wallet.close()
@@ -98,9 +107,9 @@ class PaperWalletTests(unittest.TestCase):
     def test_reserve_and_four_positions(self):
         for i in range(4):
             self.assertEqual(self.wallet.try_open(
-                f"abc:{i}", "ABC", "Test Co.", "2026-12-01", "LONG", self.quote)[1], "aberta")
+                f"abc:{i}", f"ABC{i}", "Test Co.", "2026-12-01", "LONG", self.quote)[1], "aberta")
         self.assertEqual(self.wallet.try_open(
-            "abc:fifth", "ABC", "Test Co.", "2026-12-01", "LONG", self.quote)[1], "limite_posicoes")
+            "abc:fifth", "ABCF", "Test Co.", "2026-12-01", "LONG", self.quote)[1], "limite_posicoes")
 
 
 if __name__ == "__main__":
