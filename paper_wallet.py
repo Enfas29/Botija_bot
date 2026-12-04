@@ -31,6 +31,24 @@ def _direction_sign(direction):
     raise ValueError("Direção desconhecida")
 
 
+def exit_price_for_margin_roi(entry_px, direction, target_pct, leverage, fee_pct):
+    """Preço-alvo para retorno líquido aproximado sobre a margem usada.
+
+    Considera comissão à entrada e saída, com execução ao preço calculado.
+    Não garante execução nem limita a perda em gaps/baixa liquidez.
+    """
+    sign = _direction_sign(direction)
+    fee_ratio = fee_pct / 100
+    target_on_notional = (target_pct / 100) / leverage
+    denominator = sign - fee_ratio
+    if entry_px <= 0 or leverage <= 0 or denominator == 0:
+        raise ValueError("Parâmetros inválidos")
+    result = entry_px * (sign + fee_ratio + target_on_notional) / denominator
+    if result <= 0:
+        raise ValueError("Preço-alvo não é positivo")
+    return result
+
+
 class PaperWallet:
     def __init__(self, path, initial_cash=1000):
         self.path = str(path)
@@ -167,9 +185,9 @@ class PaperWallet:
         equity = max(0, snap["equity_estimate"])
         reserve = initial * positive_env("PAPER_RESERVE_PCT", 30, 0, 80) / 100
         available = max(0, cash - reserve)
-        leverage = positive_env("LEVERAGE_EXAMPLE", 2, 1, 3)
-        stop_pct = positive_env("STOP_PCT", 2, .5, 6)
-        take_pct = positive_env("TAKE_PCT", 4, 1, 20)
+        leverage = positive_env("LEVERAGE_EXAMPLE", 1, 1, 3)
+        stop_pct = positive_env("STOP_PCT", 3, .5, 6)
+        take_pct = positive_env("TAKE_PCT", 3, 1, 20)
         fee_pct = positive_env("PAPER_FEE_PCT", .05, 0, .3)
         slippage_pct = positive_env("PAPER_SLIPPAGE_PCT", .05, 0, .5)
         entry = (ask if sign == 1 else bid) * (1 + sign * slippage_pct / 100)
@@ -187,8 +205,10 @@ class PaperWallet:
         entry_fee = notional * fee_ratio
         if margin + entry_fee > available + 1e-8:
             return None, "reserva_insuficiente"
-        stop = entry * (1 - sign * stop_pct / 100)
-        take = entry * (1 + sign * take_pct / 100)
+        stop = exit_price_for_margin_roi(
+            entry, direction, -stop_pct, leverage, fee_pct)
+        take = exit_price_for_margin_roi(
+            entry, direction, take_pct, leverage, fee_pct)
         stamp = utcnow().isoformat()
         with self.db:
             self.db.execute(
@@ -213,9 +233,11 @@ class PaperWallet:
                     f"Entrada simulada: {entry:.6g}\n"
                     f"Valor nocional: {notional:.2f} USDC | Margem: {margin:.2f} USDC\n"
                     f"Stop teórico: {stop:.6g} | Take teórico: {take:.6g}\n"
+                    f"Objetivos de retorno líquido sobre a margem: -{stop_pct:g}% / +{take_pct:g}%\n"
                     f"Taxa entrada estimada: {entry_fee:.3f} USDC\n"
                     f"Saldo disponível: {cash-margin-entry_fee:.2f} USDC\n"
-                    "SIMULAÇÃO: sem ordem real. Slippage/taxas estimados; funding excluído."
+                    "SIMULAÇÃO sem ordem real. Stop não garante perda máxima; "
+                    "pode exceder o alvo com gaps, deslizamento, comissões e funding."
                 ), stamp),
             )
         return position_id, "aberta"
