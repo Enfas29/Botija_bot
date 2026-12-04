@@ -25,6 +25,12 @@ class ClockTests(unittest.TestCase):
         self.assertIn("hora exata da divulgação NÃO confirmada",
                       scheduled_label({"hour": "amc"}, "NASDAQ"))
         self.assertIn("não confirmado", scheduled_label({"hour": "tbd"}, "NASDAQ"))
+        portugal = scheduled_label(
+            {"date": "2026-11-03", "hour": "amc"}, "NASDAQ"
+        )
+        self.assertIn("Portugal:", portugal)
+        self.assertIn("03/11 21:00", portugal)
+        self.assertIn("04/11 01:30", portugal)
 
     def test_unknown_session_cannot_trigger_fast_poll(self):
         report = {"date": "2026-11-03", "hour": "não confirmada"}
