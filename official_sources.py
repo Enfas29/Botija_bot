@@ -18,6 +18,8 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 
+from earnings_verification import record_official
+
 LOG = logging.getLogger("botija.fontes")
 SEC_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_SUBMISSIONS = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
@@ -150,6 +152,7 @@ def sec_recent_filings(ticker, mapping, user_agent):
             documents = recent_table.get("primaryDocument", [])
             descriptions = recent_table.get("primaryDocDescription", [])
             items = recent_table.get("items", [])
+            accepted = recent_table.get("acceptanceDateTime", [])
             if not all(i < len(array) for array in (filed, accession, documents)):
                 continue
             file_date = str(filed[i])
@@ -165,6 +168,7 @@ def sec_recent_filings(ticker, mapping, user_agent):
                 "accession": acc, "url": doc_link,
                 "description": str(descriptions[i]) if i < len(descriptions) else "",
                 "items": str(items[i]) if i < len(items) else "",
+                "accepted_at": str(accepted[i]) if i < len(accepted) else "",
             })
         return filings
     except (RuntimeError, ValueError, TypeError) as exc:
@@ -190,7 +194,7 @@ def kind(form, items):
     return "Acontecimento empresarial comunicado"
 
 
-def process_sec(ticker, company, sec_map, user_agent, emit):
+def process_sec(ticker, company, sec_map, user_agent, emit, cache=None):
     filings = sec_recent_filings(ticker, sec_map, user_agent)
     seen = 0
     for filing in filings:
@@ -211,6 +215,14 @@ def process_sec(ticker, company, sec_map, user_agent, emit):
             "Informação confirmada pela SEC. Não determina, por si só, a direção do preço."
         )
         emit(f"sec:{filing['accession']}", text)
+        if (cache is not None and filing["form"].startswith("8-K")
+                and "2.02" in filing["items"]):
+            record_official(
+                cache, ticker, filing["date"], "sec_8k_202",
+                filing["url"], filing.get("accepted_at"),
+                title=filing.get("description", ""),
+                sec_accession=filing["accession"],
+            )
         seen += 1
         if seen >= 3:
             break
@@ -340,7 +352,8 @@ def classify_title(title):
     return "Comunicado empresarial"
 
 
-def process_website(ticker, company, website, cache, emit):
+def process_website(ticker, company, website, cache, emit,
+                    evidence_cache=None):
     parent = urlsplit(website).hostname
     feed = find_feed(cache, ticker, website)
     if not feed:
@@ -352,6 +365,18 @@ def process_website(ticker, company, website, cache, emit):
         LOG.warning("Feed %s inacessível: %s", ticker, type(exc).__name__)
         return 0
     for item in items[:4]:
+        if (evidence_cache is not None
+                and classify_title(item["title"]) == "Resultados / perspetivas financeiras"
+                and any(term in item["title"].lower() for term in
+                        ("earnings", "financial results", "quarterly results",
+                         "quarterly earnings", "resultados financeiros"))):
+            published_at = parsed_time(item["published"])
+            if published_at:
+                record_official(
+                    evidence_cache, ticker, published_at.date().isoformat(),
+                    "company_rss", item["link"], item["published"],
+                    title=item["title"]
+                )
         emit(f"ir:{ticker}:{item['link']}", (
             f"📰 BOTIJA | COMUNICADO NO SITE OFICIAL\n"
             f"{company} ({ticker})\n"
@@ -399,7 +424,7 @@ def monitor_companies(markets, cache, api_key, emit):
     checked_sec = checked_ir = 0
     for _, ticker, company, reporting_symbol, do_sec, do_ir in sorted(due)[:max_companies]:
         if do_sec:
-            process_sec(ticker, company, sec_map, user_agent, emit)
+            process_sec(ticker, company, sec_map, user_agent, emit, cache)
             polls.setdefault(ticker, {})["sec"] = now().isoformat()
             checked_sec += 1
             time.sleep(.3)
@@ -408,7 +433,7 @@ def monitor_companies(markets, cache, api_key, emit):
                 saved, api_key, reporting_symbol or ticker
             )
             if website:
-                process_website(ticker, company, website, saved, emit)
+                process_website(ticker, company, website, saved, emit, cache)
             polls.setdefault(ticker, {})["ir"] = now().isoformat()
             checked_ir += 1
             time.sleep(.6)
