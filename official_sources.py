@@ -353,6 +353,26 @@ def classify_title(title):
     return "Comunicado empresarial"
 
 
+def looks_like_published_results(title):
+    """Só títulos que sugerem resultados JÁ divulgados; nunca extrai números."""
+    t = " ".join(str(title).lower().split())
+    if any(w in t for w in (
+            "preview", "expected", "to report", "will report", "scheduled",
+            "schedule", "upcoming", "date for", "announces date",
+            "earnings call", "conference call", "presentation details",
+            "prévia", "agenda", "vai divulgar", "divulgará",
+            "announcement date", "announce date")):
+        return False
+    return any(w in t for w in (
+        "reports quarterly", "reports third-quarter", "reports fourth-quarter",
+        "reports first-quarter", "reports second-quarter",
+        "announces quarterly results", "announces financial results",
+        "quarterly earnings results", "quarterly financial results",
+        "earnings results", "reported earnings", "financial results for",
+        "resultados financeiros do", "divulga resultados",
+    ))
+
+
 def process_website(ticker, company, website, cache, emit,
                     evidence_cache=None):
     parent = urlsplit(website).hostname
@@ -366,11 +386,7 @@ def process_website(ticker, company, website, cache, emit,
         LOG.warning("Feed %s inacessível: %s", ticker, type(exc).__name__)
         return 0
     for item in items[:4]:
-        if (evidence_cache is not None
-                and classify_title(item["title"]) == "Resultados / perspetivas financeiras"
-                and any(term in item["title"].lower() for term in
-                        ("earnings", "financial results", "quarterly results",
-                         "quarterly earnings", "resultados financeiros"))):
+        if evidence_cache is not None and looks_like_published_results(item["title"]):
             published_at = parsed_time(item["published"])
             if published_at:
                 record_official(
