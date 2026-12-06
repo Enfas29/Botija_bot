@@ -250,3 +250,37 @@ A versão gratuita da Bloomberg **não oferece à conta atual uma API de consens
 Para uma integração automática Bloomberg no futuro, é necessário contratar e validar direitos de acesso e utilização do produto adequado (como Data License/serviço de notícias autorizado), cobertura de empresas e requisitos de atualização/latência: https://professional.bloomberg.com/products/data/data-license/. Alguns dados Bloomberg Financials & Estimates Point-in-Time têm atualização diária, por isso uma licença não garante por si só sinais nos primeiros 5–10 minutos.
 
 **A decisão existente do paper trading não muda:** usa as estimativas da Finnhub congeladas antes da data de publicação e dados reais que a API reporta, sujeitos a filtros. A hora de deteção da Finnhub **não** é assumida como hora do comunicado. Não se executam ordens reais.
+
+
+## V1.0 — três comparações, evidência oficial e auditoria de atraso
+
+**Indicadores:** (1) EPS real vs consenso congelado antes da data de divulgação, (2) receitas reais vs consenso prévio e (3) previsão futura da empresa ("guidance") vs consenso PRÉVIO do MESMO período, métrica e unidade. Cada diferença é `(real - esperado) / abs(esperado) * 100`. As diferenças EPS/receitas disponibilizadas pela Finnhub são automáticas conforme a conta.
+
+**Limitação verificável:** a API Finnhub `/calendar/earnings` **não tem campo de guidance**; RSS e notícias geralmente não incluem números padronizados. Não são inventadas previsões nem valores reais. A terceira comparação só fica preenchida quando o operador fornece dados corretamente identificados em `DATA_DIR/guidance_verificado.json`. É um registo *estruturado para conferência*, **não** uma importação automática da Bloomberg, nem uma garantia de que o conteúdo do link foi confrontado com o JSON. Pode ser necessário extrair estes números manualmente do comunicado da empresa e dos analistas. Sem esses dados, o relatório imprime `SEM_GUIDANCE_VALIDADO`.
+
+Formato do ficheiro de guidance (substituir os valores demonstrativos, **NÃO os utilizar em negociações**):
+
+```json
+{
+  "EXEMPLO:2026-12-10": {
+    "metric": "revenue",
+    "period": "2027-Q1",
+    "unit": "USD_BILLIONS",
+    "consensus": 10.0,
+    "actual": 10.4,
+    "consensus_captured_at": "2026-12-09T15:00:00+00:00",
+    "source_url": "https://investor.example.com/earnings-release",
+    "source_published_at": "2026-12-10T21:15:00+00:00"
+  }
+}
+```
+
+As chaves são `TICKER:AAAA-MM-DD`. Em produção deve usar **ticker real e URL de comunicado real**, mantendo o ficheiro no volume persistente do Railway (/data). Nunca usar exemplos como dados reais; não colocar dados de licenças restritas num repositório público. A data `consensus_captured_at` tem de ser anterior ao dia de divulgação; `period` deve representar precisamente o trimestre/ano do guidance da empresa; a unidade deve coincidir. É uma validação estrutural, não uma verificação automática do conteúdo da página.
+
+**Provas públicas:** para comunicados de resultados detetados por RSS de um domínio da empresa, guarda-se o `pubDate` declarado; para 8-K com Item 2.02 na SEC, guarda-se a hora de aceitação da SEC, se disponibilizada. O horário declarado por estas fontes **não prova o primeiro instante em que os resultados ficaram públicos**, e os comunicados SEC podem surgir depois do site da empresa. `primeira_deteccao_finnhub_utc`, `publicacao_declarada_pela_fonte_utc`, `atraso_deteccao_minutos` e URL do documento são exportados para `alertas.csv` e mostrados nos alertas, quando disponíveis. Sem evidência ou cronologia válida, imprime "não apurado", nunca uma hora fabricada. A detecção RSS/SEC é atualmente rotativa, não instantânea.
+
+**Paper trading:**
+- Por defeito só aceita uma entrada até 10 minutos depois da PRIMEIRA DETEÇÃO pela Finnhub (`PAPER_REQUIRE_RECENT_DETECTION=1`; `PAPER_MAX_DETECTION_AGE_MIN=10`). **Este limite mede o tempo desde a API e NÃO a distância até à hora da notícia**. Uma publicação recebida tarde pode gerar entrada tardia; não há garantia de execução na janela inicial do evento.
+- Guidance estruturado VALIDADO que contradiga a direção EPS+receitas bloqueia a entrada virtual. Com guidance em falta, continua em modo exploratório EPS+receitas e indica explicitamente que o terceiro fator falta. Para exigir os 3 indicadores em todas as entradas fictícias, definir `PAPER_REQUIRE_GUIDANCE=1`, mas sem dados estruturados de guidance isto bloqueará as entradas.
+- Para exigir a existência de prova de RSS/SEC antes da simulação, definir `PAPER_REQUIRE_OFFICIAL=1`. O valor por defeito é 0 para não bloquear a recolha de dados do paper trading, dado que a confirmação SEC/RSS é rotativa e pode atrasar. O estado da prova aparece sempre nos CSV.
+- **Nunca há ordens reais.** Cuidado com spread, slippage, funding, discrepância entre ativos HIP-3 e ações e desfasamento entre publicação e atualização dos preços.
