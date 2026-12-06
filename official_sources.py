@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -373,7 +374,8 @@ def process_website(ticker, company, website, cache, emit,
             published_at = parsed_time(item["published"])
             if published_at:
                 record_official(
-                    evidence_cache, ticker, published_at.date().isoformat(),
+                    evidence_cache, ticker, published_at.astimezone(
+                        ZoneInfo("America/New_York")).date().isoformat(),
                     "company_rss", item["link"], item["published"],
                     title=item["title"]
                 )
