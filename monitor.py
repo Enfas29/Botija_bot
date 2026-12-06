@@ -21,6 +21,9 @@ from dotenv import load_dotenv
 
 from paper_wallet import PaperWallet
 from earnings_clock import scheduled_label, watch_window, record_first_observation
+from earnings_verification import (
+    guidance_for_event, load_guidance_file, official_info, parse_stamp,
+)
 from official_sources import monitor_companies
 from reference_links import research_rows, telegram_links
 from stock_universe import (
@@ -558,6 +561,7 @@ def run_cycle(cache, paper=None):
     for ticker in involved:
         opinions[ticker] = analysts(cache, finnhub_key, ticker)
         time.sleep(1.25)
+    guidance_records = load_guidance_file(ROOT / "guidance_verificado.json")
     rows = []
     min_volume = setting("MIN_VOLUME_24H", 1_000_000, 0, 1_000_000_000)
     max_spread = setting("MAX_SPREAD_PCT", .3, .01, 2)
@@ -576,6 +580,15 @@ def run_cycle(cache, paper=None):
             label = "IDENTIDADE_FINANCEIRA_NAO_VALIDADA"
         elif not m.get("paper_eligible") and label in ("OBSERVAR_LONG", "OBSERVAR_SHORT"):
             label = "CONTRATO_PENDENTE_VALIDACAO"
+        report_day = recent["date"] if recent else ""
+        guidance = guidance_for_event(guidance_records, reporting_symbol, report_day) if report_day else {
+            "status": "SEM_RELATORIO", "surprise_pct": None
+        }
+        seen_row = cache.get("first_observed_results", {}).get(
+            reporting_symbol + ":" + report_day, {}
+        )
+        seen_utc = seen_row.get("first_seen_utc", "")
+        official_evidence = official_info(cache, m["ticker"], report_day, seen_utc) if report_day else {}
         rows.append({
             "observado_utc": scan_time.isoformat(), "mercado": m["coin"],
             "empresa": m["company"], "bolsa": m["listing"],
@@ -592,6 +605,15 @@ def run_cycle(cache, paper=None):
             "fonte_estimativas_automaticas": "Finnhub",
             "fonte_preferida_para_conferencia": "Bloomberg.com (manual)",
             "bloomberg_api_conectada": False,
+            "guidance_estado": guidance["status"],
+            "guidance_surpresa_pct": guidance.get("surprise_pct"),
+            "guidance_periodo": guidance.get("period", ""),
+            "guidance_fonte": guidance.get("source_url", ""),
+            "primeira_deteccao_finnhub_utc": seen_utc,
+            "fonte_comunicado_oficial": official_evidence.get("source", "NAO_CONFIRMADA"),
+            "url_comunicado": official_evidence.get("url", ""),
+            "publicacao_declarada_pela_fonte_utc": official_evidence.get("source_time", ""),
+            "atraso_deteccao_minutos": official_evidence.get("delay_minutes"),
         })
         event_for_audit = recent or next_report
         def audit(status):
@@ -635,13 +657,21 @@ def run_cycle(cache, paper=None):
             f"🔎 BOTIJA | HIP-3 | HIPÓTESE DE ESTUDO {direction}\n"
             f"Empresa: {m['company']} ({m['ticker']})\nContrato: {m['coin']}\n"
             f"Relatório: {recent['date']}\n"
-            f"Primeiro resultado visto via Finnhub: "
-            f"{cache.get('first_observed_results', {}).get(reporting_symbol + ':' + recent['date'], {}).get('first_seen_utc', 'não apurado')} UTC\n"
-            f"Hora oficial da publicação: não verificada automaticamente\n"
-            f"Pontuação: {score}, analistas: {explanation}\n"
+            f"Primeiro resultado visto via Finnhub: {seen_utc or 'não apurado'} UTC\n"
+            f"Comunicado: {official_evidence.get('source', 'NAO_CONFIRMADA')}\n"
+            f"Hora declarada pela fonte: {official_evidence.get('source_time') or 'não apurada'}\n"
+            f"Atraso entre fonte e Finnhub: "
+            f"{str(official_evidence.get('delay_minutes')) + ' min' if official_evidence.get('delay_minutes') is not None else 'não medido'}\n"
+            f"Link oficial: {official_evidence.get('url') or 'não localizado'}\n"
+            f"Pontuação (EPS + receitas): {score}, analistas: {explanation}\n"
             f"Surpresa EPS: {eps_pct if eps_pct is not None else 'sem dados'}%\n"
             f"Surpresa receitas: {rev_pct if rev_pct is not None else 'sem dados'}%\n"
-            f"Estimativas guardadas: {compared_report['consensus_captured_at']}\n"
+            f"Guidance: {guidance['status']}\n"
+            f"Surpresa guidance: "
+            f"{str(guidance.get('surprise_pct')) + '%' if guidance.get('surprise_pct') is not None else 'não calculável'}\n"
+            f"Período guidance: {guidance.get('period', 'não apurado')}\n"
+            f"Fonte guidance: {guidance.get('source_url', 'não disponível')}\n"
+            f"Estimativas EPS/receitas guardadas: {compared_report['consensus_captured_at']}\n"
             "Dados provisórios: Finnhub; confirmar EPS, receitas e guidance no comunicado original.\n"
             f"Bid {book['bid']:.6g} | Ask {book['ask']:.6g} | Spread {book['spread']:.3f}%\n"
             f"Livro observado em UTC: {book['at']}\n"
@@ -657,6 +687,24 @@ def run_cycle(cache, paper=None):
             notify_once(cache, f"sinal:{m['coin']}:{recent['date']}:{label}", alert)
             audit("ALERTA_SEM_CARTEIRA")
         else:
+            if os.getenv("PAPER_REQUIRE_GUIDANCE", "0") == "1" and guidance.get("surprise_pct") is None:
+                audit("GUIDANCE_EM_FALTA_PAPER_BLOQUEADA")
+                continue
+            if (guidance.get("surprise_pct") is not None
+                    and guidance.get("direction") in ("POSITIVO", "NEGATIVO")
+                    and guidance["direction"] != ("POSITIVO" if direction == "LONG" else "NEGATIVO")):
+                audit("GUIDANCE_CONTRADITORIO_PAPER_BLOQUEADA")
+                continue
+            if os.getenv("PAPER_REQUIRE_OFFICIAL", "0") == "1" and not official_evidence.get("source_time"):
+                audit("COMUNICADO_OFICIAL_NAO_LOCALIZADO")
+                continue
+            seen_at = parse_stamp(seen_utc)
+            if (os.getenv("PAPER_REQUIRE_RECENT_DETECTION", "1") == "1"
+                    and (not seen_at
+                         or not 0 <= (scan_time - seen_at).total_seconds() <=
+                         setting("PAPER_MAX_DETECTION_AGE_MIN", 10, 1, 180) * 60)):
+                audit("DETECCAO_FORA_DOS_10_MINUTOS")
+                continue
             if (today - date.fromisoformat(recent["date"])).days > int(
                     setting("PAPER_MAX_REPORT_AGE_DAYS", 2, 0, 7)):
                 LOG.info("Sem posição: relatório %s antigo para %s",
@@ -687,6 +735,9 @@ def run_cycle(cache, paper=None):
         "id_confirmada_por", "modo_paper_permitido", "resultado_paper",
         "fonte_estimativas_automaticas", "fonte_preferida_para_conferencia",
         "bloomberg_api_conectada",
+        "guidance_estado", "guidance_surpresa_pct", "guidance_periodo", "guidance_fonte",
+        "primeira_deteccao_finnhub_utc", "fonte_comunicado_oficial",
+        "url_comunicado", "publicacao_declarada_pela_fonte_utc", "atraso_deteccao_minutos",
     ]
     write_csv("alertas.csv", fields, rows)
     statuses = {}
@@ -723,6 +774,9 @@ def run_cycle(cache, paper=None):
         "tracked_us_earnings_symbols": len(domestic),
         "us_earnings_window_active": watch_window(calendar, domestic, scan_time),
         "first_observed_results_count": len(cache.get("first_observed_results", {})),
+        "official_earnings_evidence_count": len(cache.get("official_earnings_evidence", {})),
+        "guidance_structured_events": len(guidance_records),
+        "paper_requires_recent_detection": os.getenv("PAPER_REQUIRE_RECENT_DETECTION", "1") == "1",
         "signal_statuses": statuses,
     }
     dest = ROOT / "estado_botija.json"
