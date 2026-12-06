@@ -127,7 +127,10 @@ class FullSystemIntegrationTests(unittest.TestCase):
                 "bid": 100.0, "ask": 100.1, "spread": 0.1,
                 "at": datetime.now(timezone.utc).isoformat()
             }),
-            patch.dict("os.environ", {"FINNHUB_API_KEY": "", "SEND_DAILY_SUMMARY": "1"}, clear=False),
+            patch.dict("os.environ", {
+                "FINNHUB_API_KEY": "", "SEND_DAILY_SUMMARY": "1",
+                "PAPER_REQUIRE_RECENT_DETECTION": "0",
+            }, clear=False),
         ):
             monitor.run_cycle(cache, self.wallet)
         self.assertEqual(self.wallet.snapshot()["open"], 1)
@@ -148,6 +151,12 @@ class FullSystemIntegrationTests(unittest.TestCase):
         self.assertEqual(status["stock_contracts"], 2)
         self.assertEqual(status["unknown_contracts"], 1)
         self.assertEqual(status["earnings_today"], 1)
+        self.assertEqual(status["automated_estimates_provider"], "Finnhub")
+        self.assertEqual(status["guidance_structured_events"], 0)
+        data = (self.root / "alertas.csv").read_text(encoding="utf-8-sig")
+        self.assertIn("guidance_estado", data)
+        self.assertIn("fonte_comunicado_oficial", data)
+        self.assertIn("atraso_deteccao_minutos", data)
 
 
 if __name__ == "__main__":
