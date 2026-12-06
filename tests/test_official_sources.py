@@ -2,7 +2,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from official_sources import (
-    public_host, feed_entries, classify_title, kind, FeedFinder, recent
+    public_host, feed_entries, classify_title, kind, FeedFinder, recent,
+    looks_like_published_results
 )
 
 
@@ -16,6 +17,11 @@ class OfficialSourcesTests(unittest.TestCase):
     def test_sec_categories(self):
         self.assertEqual(kind("10-Q", ""), "Relatório trimestral")
         self.assertEqual(kind("8-K", "2.02,9.01"), "Resultados financeiros divulgados")
+    def test_distinguish_release_from_preview(self):
+        self.assertTrue(looks_like_published_results("AMD Reports Quarterly Earnings Results"))
+        self.assertFalse(looks_like_published_results("AMD To Report Quarterly Earnings"))
+        self.assertFalse(looks_like_published_results("AMD Announces Earnings Call Date"))
+
     def test_rss_recent_and_verified(self):
         pub = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
         rss = f"""<rss><channel>
