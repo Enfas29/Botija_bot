@@ -718,6 +718,13 @@ def run_cycle(cache, paper=None):
                 audit("PAPER_ABERTA")
                 LOG.info("Abertura virtual #%s em %s, %s", opened_id, m["coin"], direction)
                 paper.queue(
+                    f"analise:{opened_id}",
+                    alert + "\n\n"
+                    f"Posição fictícia #{opened_id}; os três indicadores só "
+                    "estão completos quando há guidance estruturado. "
+                    "Atrasos de fonte são medidos, não presumidos."
+                )
+                paper.queue(
                     f"refs:{opened_id}",
                     f"🔗 BOTIJA | FONTES PARA CONFERIR #{opened_id}\n"
                     + telegram_links(m["ticker"], m["listing"], cache)
