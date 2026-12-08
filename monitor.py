@@ -24,6 +24,7 @@ from earnings_clock import scheduled_label, watch_window, record_first_observati
 from earnings_verification import (
     guidance_for_event, load_guidance_file, official_info, parse_stamp,
 )
+from earnings_sources_catalog import build_source_registry, summary as source_coverage
 from official_sources import monitor_companies
 from reference_links import research_rows, telegram_links
 from stock_universe import (
@@ -551,6 +552,12 @@ def run_cycle(cache, paper=None):
     catalog = research_rows(matching, cache)
     if catalog:
         write_csv("fontes_empresas.csv", list(catalog[0].keys()), catalog)
+    sec_active = bool(os.getenv("SEC_USER_AGENT", "").strip())
+    source_registry = build_source_registry(matching, cache, calendar, sec_active)
+    catalog_status = source_coverage(source_registry)
+    if source_registry:
+        write_csv("catalogo_fontes_empresas.csv",
+                  list(source_registry[0].keys()), source_registry)
     today = scan_time.date()
     involved = sorted({
         m["earnings_symbol"] for m in matching if m.get("earnings_symbol")
@@ -768,6 +775,7 @@ def run_cycle(cache, paper=None):
                 events_in_7d.add((symbol, report["date"]))
     diagnostic = {
         "scan_utc": scan_time.isoformat(), **coverage,
+        "catalogo_fontes": catalog_status,
         "foreign_validation": foreign_validation,
         "dexes_failed": failed,
         "finnhub_calendar_coverage": cache.get("earnings", {}).get("coverage", "indisponivel"),
